@@ -40,7 +40,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.function.Consumer;
 
 /**
  * Stateful Binary Commands Processor
@@ -57,7 +56,7 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
     // transactionId -> TransferRecord (long array + bitset)
     private final LongObjectHashMap<TransferRecord> incomingData;
 
-    private final Consumer<BinaryDataCommand> completeMessagesHandler;
+    private final CompleteCommandHandler completeMessagesHandler;
 
     private final ReportQueriesHandler reportQueriesHandler;
 
@@ -67,7 +66,7 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
 
     private final int section;
 
-    public BinaryCommandsProcessor(final Consumer<BinaryDataCommand> completeMessagesHandler,
+    public BinaryCommandsProcessor(final CompleteCommandHandler completeMessagesHandler,
                                    final ReportQueriesHandler reportQueriesHandler,
                                    final SharedPool sharedPool,
                                    final ReportsQueriesConfiguration queriesConfiguration,
@@ -80,7 +79,7 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
         this.section = section;
     }
 
-    public BinaryCommandsProcessor(final Consumer<BinaryDataCommand> completeMessagesHandler,
+    public BinaryCommandsProcessor(final CompleteCommandHandler completeMessagesHandler,
                                    final ReportQueriesHandler reportQueriesHandler,
                                    final SharedPool sharedPool,
                                    final ReportsQueriesConfiguration queriesConfiguration,
@@ -94,6 +93,25 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
         this.queriesConfiguration = queriesConfiguration;
     }
 
+    /**
+     * Applies a binary command once all its frames have arrived.
+     */
+    @FunctionalInterface
+    public interface CompleteCommandHandler {
+
+        /**
+         * @param command complete binary command
+         * @param cmd     order command carrying its last frame
+         * @return result for shard 0 to report, or null when the shard that decides the command sets the result itself
+         */
+        CommandResultCode handle(BinaryDataCommand command, OrderCommand cmd);
+    }
+
+    /**
+     * @param cmd order command carrying a frame
+     * @return ACCEPTED for a frame that is not the last one; for the last frame of a command what its handler
+     * returned, for the last frame of a query SUCCESS
+     */
     public CommandResultCode acceptBinaryFrame(OrderCommand cmd) {
 
         final int transferId = cmd.userCookie;
@@ -123,6 +141,7 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
             // Must be closed explicitly; otherwise the ref-count never reaches 0,
             // leaking Chronicle's internal tracking structures (and native peers in some versions).
             final Wire wire = SerializationUtils.longsLz4ToWire(record.dataArray, record.wordsTransfered);
+            CommandResultCode result = CommandResultCode.SUCCESS;
             try {
                 final BytesIn bytesIn = wire.bytes();
 
@@ -148,7 +167,7 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
 //                log.debug("Unpack {} words", record.wordsTransfered);
                     final BinaryDataCommand binaryDataCommand = deserializeBinaryCommand(bytesIn);
 //                log.debug("Succeed");
-                    completeMessagesHandler.accept(binaryDataCommand);
+                    result = completeMessagesHandler.handle(binaryDataCommand, cmd);
 
                 } else {
                     throw new IllegalStateException();
@@ -157,7 +176,7 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
                 wire.bytes().releaseLast();
             }
 
-            return CommandResultCode.SUCCESS;
+            return result;
         } else {
             return CommandResultCode.ACCEPTED;
         }

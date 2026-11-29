@@ -130,6 +130,8 @@ public final class GroupingProcessor implements EventProcessor {
 
         boolean groupingEnabled = true;
 
+        boolean groupAfterBinaryCommand = false;
+
         while (true) {
             try {
 
@@ -164,10 +166,19 @@ public final class GroupingProcessor implements EventProcessor {
                             msgsInGroup = 0;
                         }
 
+                        // the command after a binary command starts a new group too: R2 of the binary command
+                        // (removing a symbol specification) completes before the next command passes R1
+                        if (groupAfterBinaryCommand) {
+                            groupAfterBinaryCommand = false;
+                            groupCounter++;
+                            msgsInGroup = 0;
+                        }
+
                         // report/binary commands also should trigger R2 stage, but only for last message
                         if ((cmd.command == OrderCommandType.BINARY_DATA_COMMAND || cmd.command == OrderCommandType.BINARY_DATA_QUERY) && cmd.symbol == -1) {
                             groupCounter++;
                             msgsInGroup = 0;
+                            groupAfterBinaryCommand = cmd.command == OrderCommandType.BINARY_DATA_COMMAND;
                         }
 
                         cmd.eventsGroup = groupCounter;

@@ -21,6 +21,7 @@ import exchange.core2.core.common.*;
 import exchange.core2.core.common.api.binary.BatchAddAccountsCommand;
 import exchange.core2.core.common.api.binary.BatchAddSymbolsCommand;
 import exchange.core2.core.common.api.binary.BinaryDataCommand;
+import exchange.core2.core.common.api.binary.RemoveSymbolCommand;
 import exchange.core2.core.common.api.reports.ReportQuery;
 import exchange.core2.core.common.api.reports.ReportResult;
 import exchange.core2.core.common.cmd.CommandResultCode;
@@ -69,6 +70,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
     private final IntLongHashMap adjustments;
     private final IntLongHashMap suspends;
     private final ObjectsPool objectsPool;
+
+    // removal accepted by R1; its specification goes in R2 if the matching engine has removed the order book
+    private boolean symbolRemovalPending;
+    private int pendingRemovalSymbol;
 
     // sharding by symbolId
     private final int shardId;
@@ -282,7 +287,9 @@ public final class RiskEngine implements WriteBytesMarshallable {
             case BINARY_DATA_QUERY:
                 binaryCommandsProcessor.acceptBinaryFrame(cmd); // ignore return result, because it should be set by MatchingEngineRouter
                 if (shardId == 0) {
-                    cmd.resultCode = CommandResultCode.VALID_FOR_MATCHING_ENGINE;
+                    // keeps a rejection set by any shard
+                    UnsafeUtils.setResultVolatile(cmd, true, CommandResultCode.VALID_FOR_MATCHING_ENGINE,
+                            CommandResultCode.SYMBOL_MGMT_SYMBOL_NOT_REMOVABLE_HAS_POSITIONS);
                 }
                 return false;
 
@@ -342,7 +349,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
         return res;
     }
 
-    private void handleBinaryMessage(BinaryDataCommand message) {
+    private CommandResultCode handleBinaryMessage(final BinaryDataCommand message, final OrderCommand cmd) {
 
         if (message instanceof BatchAddSymbolsCommand) {
 
@@ -367,6 +374,38 @@ public final class RiskEngine implements WriteBytesMarshallable {
                     log.debug("User already exist: {}", uid);
                 }
             });
+
+        } else if (message instanceof RemoveSymbolCommand removeSymbol) {
+
+            final int symbol = removeSymbol.getSymbolId();
+            if (hasOpenPositions(symbol)) {
+                UnsafeUtils.setResultVolatile(cmd, false, CommandResultCode.VALID_FOR_MATCHING_ENGINE,
+                        CommandResultCode.SYMBOL_MGMT_SYMBOL_NOT_REMOVABLE_HAS_POSITIONS);
+            }
+            // the matching engine checks the order book next, so the specification stays until R2
+            symbolRemovalPending = true;
+            pendingRemovalSymbol = symbol;
+        }
+        return CommandResultCode.SUCCESS; // ignored, the matching engine reports the result
+    }
+
+    private boolean hasOpenPositions(final int symbol) {
+        return userProfileService.getUserProfiles().valuesStream().anyMatch(profile -> {
+            final SymbolPositionRecord position = profile.getPosition(symbol);
+            return position != null && position.direction != PositionDirection.EMPTY;
+        });
+    }
+
+    /**
+     * R2 of a symbol removal. It comes right after R1 of the removal: GroupingProcessor starts a new group with the
+     * last frame of a binary command and another one after it, so no other command passes R1 in between.
+     * Orders placed after the removal fail the risk check without holding funds, because the specification is gone.
+     */
+    private void completeSymbolRemoval(final OrderCommand cmd) {
+        symbolRemovalPending = false;
+        if (cmd.resultCode == CommandResultCode.SUCCESS) {
+            symbolSpecificationProvider.removeSymbol(pendingRemovalSymbol);
+            lastPriceCache.remove(pendingRemovalSymbol);
         }
     }
 
@@ -653,6 +692,9 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
         // skip events processing if no events (or if contains BINARY EVENT)
         if (marketData == null && (mte == null || mte.eventType == MatcherEventType.BINARY_EVENT)) {
+            if (symbolRemovalPending) {
+                completeSymbolRemoval(cmd);
+            }
             return false;
         }
 
@@ -932,6 +974,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
     }
 
     public void reset() {
+        symbolRemovalPending = false;
         userProfileService.reset();
         symbolSpecificationProvider.reset();
         binaryCommandsProcessor.reset();

@@ -18,7 +18,8 @@ package exchange.core2.core.common.api.binary;
 public enum BinaryCommandType {
 
     ADD_ACCOUNTS(1002),
-    ADD_SYMBOLS(1003);
+    ADD_SYMBOLS(1003),
+    REMOVE_SYMBOL(1004);
 
     private final int code;
 
@@ -33,6 +34,8 @@ public enum BinaryCommandType {
                 return ADD_ACCOUNTS;
             case 1003:
                 return ADD_SYMBOLS;
+            case 1004:
+                return REMOVE_SYMBOL;
             default:
                 throw new IllegalArgumentException("unknown BinaryCommandType:" + code);
         }
