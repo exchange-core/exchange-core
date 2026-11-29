@@ -28,8 +28,6 @@ import org.junit.jupiter.api.Test;
  */
 public final class PerfThroughputJournaling {
 
-    // TODO shutdown disruptor if test fails
-
     /**
      * Single-symbol margin throughput test with disk journaling.
      * - 1K users with 2K currency accounts

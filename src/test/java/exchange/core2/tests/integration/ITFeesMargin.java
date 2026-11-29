@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * TODO more place scenarios, IOC reject tests, GTC move matching, Cancel tests
+ * TODO more place scenarios, IOC reject tests, GTC move matching, BID cancel tests
  */
 
 public abstract class ITFeesMargin {

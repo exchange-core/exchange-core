@@ -41,7 +41,9 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
 import static org.junit.jupiter.api.Assertions.*;
 
-//TODO test cases are moved to cucumber scenarios, remove this class
+/**
+ * Shared integration scenarios for basic and latency configurations.
+ */
 public abstract class ITExchangeCoreIntegration {
 
     private static final Logger log = LoggerFactory.getLogger(ITExchangeCoreIntegration.class);

@@ -39,9 +39,6 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import exchange.core2.tests.util.TestConstants;
 
-/**
- * TODO add tests where orders for same UID ignored during matching
- */
 public abstract class ITOrderBookBase {
 
     private static final Logger log = LoggerFactory.getLogger(ITOrderBookBase.class);
@@ -142,34 +139,6 @@ public abstract class ITOrderBookBase {
         }
     }
 
-
-    // ------------------------------- UTILITY METHODS --------------------------
-
-//    public void checkTrade(EventTranslator<MatcherTradeEvent> translatorLambda, long activeId, long matchedId, long price, long size) {
-//
-//        MatcherTradeEvent event = new MatcherTradeEvent();
-//        translatorLambda.translateTo(event, 0);
-//
-//        assertThat(event.eventType, is(MatcherEventType.TRADE));
-//
-//        assertThat(event.activeOrderId, is(activeId));
-//        assertThat(event.matchedOrderId, is(matchedId));
-//        assertThat(event.price, is(price));
-//        assertThat(event.size, is(size));
-//        // TODO add more checks for MatcherTradeEvent
-//    }
-//
-//    public void checkRejection(EventTranslator<MatcherTradeEvent> translatorLambda, long activeId, long size) {
-//
-//        MatcherTradeEvent event = new MatcherTradeEvent();
-//        translatorLambda.translateTo(event, 0);
-//
-//        assertThat(event.eventType, is(MatcherEventType.REJECTION));
-//
-//        assertThat(event.activeOrderId, is(activeId));
-//        assertThat(event.size, is(size));
-//        // TODO add more checks for MatcherTradeEvent
-//    }
 
     @Disabled("Manual clock diagnostics")
     @Test

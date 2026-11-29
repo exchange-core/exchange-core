@@ -37,7 +37,7 @@ public class PersistenceTestsModule {
 
     private static final Logger log = LoggerFactory.getLogger(PersistenceTestsModule.class);
 
-    // TODO current persistence test does not cover positions serialization
+    // TODO add explicit recovery checks for open futures positions, pending sizes and per-user balances
 
     public static void persistenceTestImpl(final PerformanceConfiguration performanceConfiguration,
                                            final TestDataParameters testDataParameters,

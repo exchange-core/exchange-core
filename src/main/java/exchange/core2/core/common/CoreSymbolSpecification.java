@@ -33,8 +33,8 @@ public final class CoreSymbolSpecification implements WriteBytesMarshallable, St
     public final long baseScaleK;   // base currency amount multiplier (lot size in base currency units)
     public final long quoteScaleK;  // quote currency amount multiplier (step size in quote currency units)
 
-    // fees per lot in quote? currency units
-    public final long takerFee; // TODO check invariant: taker fee is not less than maker fee
+    // Fees per lot in quote currency; spot GTC bids reserve the higher maker/taker fee.
+    public final long takerFee;
     public final long makerFee;
 
     // margin settings (for type=FUTURES_CONTRACT only)

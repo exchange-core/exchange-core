@@ -72,7 +72,6 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     private final ByteBuffer journalWriteBuffer;
     private final ByteBuffer lz4WriteBuffer;
 
-    // TODO configurable
     private final LZ4Compressor lz4CompressorSnapshot;
     private final LZ4Compressor lz4CompressorJournal;
     private final LZ4SafeDecompressor lz4SafeDecompressor = LZ4Factory.fastestInstance().safeDecompressor();

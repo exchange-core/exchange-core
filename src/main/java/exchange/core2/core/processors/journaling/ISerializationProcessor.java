@@ -86,7 +86,7 @@ public interface ISerializationProcessor {
     /**
      * get all available snapshots
      *
-     * @return sequential map of snapshots (TODO can be a tree)
+     * @return navigable map of available snapshots
      */
     NavigableMap<Long, SnapshotDescriptor> findAllSnapshotPoints();
 
