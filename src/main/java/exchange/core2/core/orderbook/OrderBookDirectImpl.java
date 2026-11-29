@@ -951,8 +951,6 @@ public final class OrderBookDirectImpl implements IOrderBook {
             }
             this.timestamp = bytes.readLong(); // timestamp
             // this.userCookie = bytes.readInt();  // userCookie
-
-            // TODO
         }
 
         @Override

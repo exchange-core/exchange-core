@@ -51,8 +51,6 @@ public final class InitialStateConfiguration {
      */
     private final boolean throwIfSnapshotNotFound;
 
-    // TODO ignore journal
-
     public boolean fromSnapshot() {
         return snapshotId != 0;
     }

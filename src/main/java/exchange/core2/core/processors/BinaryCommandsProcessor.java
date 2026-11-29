@@ -57,7 +57,6 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
     // transactionId -> TransferRecord (long array + bitset)
     private final LongObjectHashMap<TransferRecord> incomingData;
 
-    // TODO improve type (Object is not ok)
     private final Consumer<BinaryDataCommand> completeMessagesHandler;
 
     private final ReportQueriesHandler reportQueriesHandler;

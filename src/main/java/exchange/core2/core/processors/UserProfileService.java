@@ -30,9 +30,7 @@ import org.slf4j.LoggerFactory;
 import java.util.UUID;
 
 /**
- * Stateful (!) User profile service
- * <p>
- * TODO make multi instance
+ * Stateful user profile service owned by one risk-engine shard.
  */
 public final class UserProfileService implements WriteBytesMarshallable, StateHash {
 

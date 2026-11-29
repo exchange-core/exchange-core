@@ -225,7 +225,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
      * 1. MOVE/CANCEL commands ignored, for specific uid marked as valid for matching engine
      * 2. PLACE ORDER checked with risk ending for specific uid
      * 3. ADD USER, BALANCE_ADJUSTMENT processed for specific uid, not valid for matching engine
-     * 4. BINARY_DATA commands processed for ANY uid and marked as valid for matching engine TODO which handler marks?
+     * 4. BINARY_DATA commands processed by all risk shards; shard 0 marks them valid for matching engine
      * 5. RESET commands processed for any uid
      *
      * @param cmd - command

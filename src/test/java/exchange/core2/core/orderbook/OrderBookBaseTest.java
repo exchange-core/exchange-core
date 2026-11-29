@@ -45,7 +45,6 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * TODO tests where IOC order is not fully matched because of limit price (similar to GTC tests)
- * TODO add tests for exchange mode (moves)
  * TODO test reserve price validation for BID orders in exchange mode
  */
 public abstract class OrderBookBaseTest {
@@ -1051,7 +1050,6 @@ public abstract class OrderBookBaseTest {
 
 
     // Move GTC order to marketable price
-    // TODO add into far area
     @Test
     public void shouldMoveOrderFullyMatchAsMarketable() {
 

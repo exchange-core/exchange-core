@@ -85,6 +85,9 @@ public final class TwoStepSlaveProcessor implements EventProcessor {
         nextSequence = sequence.get() + 1L;
     }
 
+    /**
+     * @param processUpToSequence first sequence excluded from this cycle
+     */
     public void handlingCycle(final long processUpToSequence) {
         while (true) {
             OrderCommand event = null;
@@ -94,7 +97,7 @@ public final class TwoStepSlaveProcessor implements EventProcessor {
                 // process batch
                 while (nextSequence <= availableSequence && nextSequence < processUpToSequence) {
                     event = dataProvider.get(nextSequence);
-                    eventHandler.onEvent(nextSequence, event); // TODO check if nextSequence is correct (not nextSequence+-1)?
+                    eventHandler.onEvent(nextSequence, event);
                     nextSequence++;
                 }
 
