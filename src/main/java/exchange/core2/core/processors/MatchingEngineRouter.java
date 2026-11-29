@@ -17,9 +17,12 @@ package exchange.core2.core.processors;
 
 import exchange.core2.collections.objpool.ObjectsPool;
 import exchange.core2.core.common.CoreSymbolSpecification;
+import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.api.binary.BatchAddAccountsCommand;
 import exchange.core2.core.common.api.binary.BatchAddSymbolsCommand;
+import exchange.core2.core.common.api.binary.BinaryDataCommand;
+import exchange.core2.core.common.api.binary.RemoveSymbolCommand;
 import exchange.core2.core.common.api.reports.ReportQuery;
 import exchange.core2.core.common.api.reports.ReportResult;
 import exchange.core2.core.common.cmd.CommandResultCode;
@@ -183,7 +186,7 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
         } else if (command == OrderCommandType.BINARY_DATA_QUERY || command == OrderCommandType.BINARY_DATA_COMMAND) {
 
             final CommandResultCode resultCode = binaryCommandsProcessor.acceptBinaryFrame(cmd);
-            if (shardId == 0) {
+            if (shardId == 0 && resultCode != null) {
                 cmd.resultCode = resultCode;
             }
 
@@ -214,14 +217,18 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
 
     }
 
-    private void handleBinaryMessage(Object message) {
+    private CommandResultCode handleBinaryMessage(final BinaryDataCommand message, final OrderCommand cmd) {
 
         if (message instanceof BatchAddSymbolsCommand) {
             final IntObjectHashMap<CoreSymbolSpecification> symbols = ((BatchAddSymbolsCommand) message).getSymbols();
             symbols.forEach(this::addSymbol);
         } else if (message instanceof BatchAddAccountsCommand) {
             // do nothing
+        } else if (message instanceof RemoveSymbolCommand removeSymbol) {
+            removeSymbol(removeSymbol.getSymbolId(), cmd);
+            return null; // the shard owning the symbol reports the result
         }
+        return CommandResultCode.SUCCESS;
     }
 
     private <R extends ReportResult> Optional<R> handleReportQuery(ReportQuery<R> reportQuery) {
@@ -246,6 +253,33 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
             orderBooks.put(spec.symbolId, orderBookFactory.create(spec, objectsPool, eventsHelper, loggingCfg, ordersProcCfg));
         } else {
             log.warn("OrderBook for symbol id={} already exists! Can not add symbol: {}", spec.symbolId, spec);
+        }
+    }
+
+    /**
+     * Every shard creates a book for every symbol, but only the owner shard gets its orders, so the other copies stay
+     * empty and are dropped whatever the owner decides. The owner removes an empty book and reports the result,
+     * unless the risk engine has already rejected the removal.
+     */
+    private void removeSymbol(final int symbolId, final OrderCommand cmd) {
+
+        if (!symbolForThisHandler(symbolId)) {
+            orderBooks.remove(symbolId);
+            return;
+        }
+
+        if (cmd.resultCode != CommandResultCode.VALID_FOR_MATCHING_ENGINE) {
+            return;
+        }
+
+        final IOrderBook orderBook = orderBooks.get(symbolId);
+        if (orderBook == null) {
+            cmd.resultCode = CommandResultCode.SYMBOL_MGMT_SYMBOL_NOT_FOUND;
+        } else if (orderBook.getOrdersNum(OrderAction.ASK) != 0 || orderBook.getOrdersNum(OrderAction.BID) != 0) {
+            cmd.resultCode = CommandResultCode.SYMBOL_MGMT_SYMBOL_NOT_REMOVABLE_HAS_ORDERS;
+        } else {
+            orderBooks.remove(symbolId);
+            cmd.resultCode = CommandResultCode.SUCCESS;
         }
     }
 

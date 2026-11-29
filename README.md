@@ -186,6 +186,12 @@ Future<CommandResultCode> future = api.submitBinaryDataAsync(new BatchAddSymbols
 For spot symbols, `baseScaleK` is the lot size in base currency units. For `FUTURES_CONTRACT`, order size is a contract count,
 and `marginBuy` and `marginSell` specify margin per contract in the contract currency (`quoteCurrency`).
 
+A symbol can be removed once its order book is empty and no user holds a position in it. Until then the command
+returns `SYMBOL_MGMT_SYMBOL_NOT_REMOVABLE_HAS_ORDERS` or `SYMBOL_MGMT_SYMBOL_NOT_REMOVABLE_HAS_POSITIONS`:
+```java
+Future<CommandResultCode> removed = api.submitBinaryDataAsync(new RemoveSymbolCommand(symbolXbtLtc));
+```
+
 Create new users. A user is identified by a `java.util.UUID`; any version works (random v4, time-ordered v7).
 ```java
 UUID user1 = UUID.fromString("0f8fad5b-d9cb-469f-a165-70867728950e");

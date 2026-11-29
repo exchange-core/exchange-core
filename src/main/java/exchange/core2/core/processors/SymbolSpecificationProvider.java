@@ -70,6 +70,16 @@ public final class SymbolSpecificationProvider implements WriteBytesMarshallable
     }
 
     /**
+     * Remove symbol specification
+     *
+     * @param symbol - symbol code
+     * @return removed specification, or null if there was none
+     */
+    public CoreSymbolSpecification removeSymbol(int symbol) {
+        return symbolSpecs.remove(symbol);
+    }
+
+    /**
      * Reset state
      */
     public void reset() {
