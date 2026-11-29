@@ -894,8 +894,9 @@ public abstract class OrderBookBaseTest {
 
     @Test
     public void fokFillsWhenLevelVolumeOverflowsLong() {
-        // two resting orders per price level: each size fits into a long, their sum 2^63 does not
-        final long huge = 1L << 62;
+        // two resting orders per price level: each size fits into a long, their sum 2^63 + 2 does not,
+        // and taking a lot out of it for each taker still leaves it above Long.MAX_VALUE
+        final long huge = (1L << 62) + 1;
         for (OrdersProcessingConfiguration.SelfTradeProtectionMode stp : OrdersProcessingConfiguration.SelfTradeProtectionMode.values()) {
             orderBook = createNewOrderBook(OrdersProcessingConfiguration.builder().selfTradeProtectionMode(stp).build());
             fillFixture();
