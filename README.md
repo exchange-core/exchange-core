@@ -98,7 +98,7 @@ Benchmark configuration:
 - Spot trading and futures margin trading.
 - Maker/taker fees (defined in quote currency units).
 - Two order books implementations: simple implementation ("Naive") and performance implementation ("Direct").
-- Order types: Immediate-or-Cancel (`IOC`), Good-till-Cancel (`GTC`), Fill-or-Kill Budget (`FOK_BUDGET`).
+- Order types: Immediate-or-Cancel (`IOC`), Good-till-Cancel (`GTC`), Fill-or-Kill (`FOK`), Fill-or-Kill Budget (`FOK_BUDGET`).
 - Testing - unit-tests, integration tests, stress tests, integrity/consistency tests.
 - Low GC pressure, objects pooling, single ring-buffer.
 - Thread affinity via `collections-affinity` on Linux and Windows. The latency and throughput presets pin processing threads in pipeline order using `-Daffinity.reserved=<hex mask>` or the Linux isolated CPU list. Enable native access with `--enable-native-access=ALL-UNNAMED`.
@@ -225,13 +225,17 @@ future = api.submitCommandAsync(ApiAdjustUserBalance.builder()
         .build());
 ```
 
-Both order books support three order types.
+Both order books support four order types.
 
 - `GTC` fills at the limit price or better and keeps any unfilled quantity on the book. Set `price` in price steps per lot.
 - `IOC` fills immediately up to the available quantity at the limit price or better and cancels the remainder.
+- `FOK` fills the entire quantity immediately at the limit price or better, or rejects all of it without trading.
 - `FOK_BUDGET` fills the entire quantity immediately or rejects it. Set `price` to the maximum total cost for a buy or
   the minimum total proceeds for a sell, before fees. The matcher compares this limit to the sum of `fillPrice * fillSize`.
   For spot buys, set `reservePrice` to the same limit.
+
+With self-trade protection `CANCEL_NEWEST`, a `FOK` or `FOK_BUDGET` order is rejected if it would reach the user's own
+resting order before its whole quantity is filled.
 
 ```java
 // the client picks order ids; any UUID works, a duplicate of a resting order is rejected
