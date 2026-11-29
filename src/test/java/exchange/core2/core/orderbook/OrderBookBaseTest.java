@@ -73,6 +73,11 @@ public abstract class OrderBookBaseTest {
     @BeforeEach
     public void before() {
         orderBook = createNewOrderBook();
+        fillFixture();
+    }
+
+    // places the resting orders most tests start from (all of them belong to UID_1) and sets expectedState
+    void fillFixture() {
         orderBook.validateInternalState();
 
         processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(0L), UID_2, INITIAL_PRICE, 0L, 13L, ASK), SUCCESS);
@@ -766,78 +771,122 @@ public abstract class OrderBookBaseTest {
         assertEquals(5L, orderBook.getL2MarketDataSnapshot(1).askVolumes[0]);
     }
 
-    // ---------------------- canFill (FOK dry run) ---------------------------
+    // ---------------------- FOK fillability: canFill and the book's own check ---------------------------
 
-    private boolean canFill(OrderAction action, long price, long size) {
-        return canFill(action, price, size, UID_2, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE);
+    private static OrderCommand fok(OrderAction action, long price, long size, UUID uid) {
+        return OrderCommand.newOrder(FOK, TestConstants.orderIdOf(999L), uid, price, action == BID ? price : 0L, size, action);
     }
 
-    private boolean canFill(OrderAction action, long price, long size, UUID uid,
-                            OrdersProcessingConfiguration.SelfTradeProtectionMode stpMode) {
-        final OrderCommand cmd = OrderCommand.newOrder(FOK, TestConstants.orderIdOf(999L), uid, price,
-                action == BID ? price : 0L, size, action);
-        return IOrderBook.canFill(orderBook, cmd, stpMode);
+    private void assertFok(boolean fills, OrderAction action, long price, long size) {
+        assertFok(fills, action, price, size, UID_2, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE);
+    }
+
+    /**
+     * Checks one FOK on a fresh fixture book: first IOrderBook.canFill, then the order itself through newOrder,
+     * which decides with the book's own check (the Direct book does not call canFill).
+     */
+    private void assertFok(boolean fills, OrderAction action, long price, long size, UUID uid,
+                           OrdersProcessingConfiguration.SelfTradeProtectionMode stpMode) {
+        orderBook = createNewOrderBook(OrdersProcessingConfiguration.builder().selfTradeProtectionMode(stpMode).build());
+        fillFixture();
+
+        final OrderCommand cmd = fok(action, price, size, uid);
+        assertThat("canFill", IOrderBook.canFill(orderBook, cmd, stpMode), is(fills));
+
+        processAndValidate(cmd, SUCCESS);
+        final List<MatcherTradeEvent> events = cmd.extractEvents();
+        if (fills) {
+            final L2MarketData after = orderBook.getL2MarketDataSnapshot(Integer.MAX_VALUE);
+            final L2MarketData before = expectedState.build();
+            final long volumeTaken = action == BID
+                    ? Arrays.stream(before.askVolumes).sum() - Arrays.stream(after.askVolumes).sum()
+                    : Arrays.stream(before.bidVolumes).sum() - Arrays.stream(after.bidVolumes).sum();
+            assertThat(volumeTaken, is(size));
+            for (MatcherTradeEvent event : events) {
+                assertThat(event.eventType, is(MatcherEventType.TRADE));
+                assertTrue(action == BID ? event.price <= price : event.price >= price);
+            }
+            assertThat(events.stream().mapToLong(e -> e.size).sum(), is(size));
+        } else {
+            assertThat(events.size(), is(1));
+            checkEventRejection(events.getFirst(), size, price, action == BID ? price : 0L);
+            assertEquals(expectedState.build(), orderBook.getL2MarketDataSnapshot(Integer.MAX_VALUE));
+        }
     }
 
     @Test
-    public void canFillBidCountsOnlyLiquidityWithinLimit() {
+    public void fokBidCountsOnlyLiquidityWithinLimit() {
         // limit 81599: only the 75 @ 81599 level counts
-        assertTrue(canFill(BID, 81599L, 75L));
-        assertFalse(canFill(BID, 81599L, 76L));
+        assertFok(true, BID, 81599L, 75L);
+        assertFok(false, BID, 81599L, 76L);
 
         // limit 81600: the maker price equal to the limit counts too (75 + 100)
-        assertTrue(canFill(BID, 81600L, 175L));
-        assertFalse(canFill(BID, 81600L, 176L)); // 245 in total, but only 175 within the limit
+        assertFok(true, BID, 81600L, 175L);
+        assertFok(false, BID, 81600L, 176L); // 245 in total, but only 175 within the limit
+
+        // limit between two levels: 81600 counts, 200954 does not
+        assertFok(true, BID, 200953L, 175L);
+        assertFok(false, BID, 200953L, 176L);
 
         // limit above every ask: the whole side (245) counts
-        assertTrue(canFill(BID, 201000L, 245L));
-        assertFalse(canFill(BID, 201000L, 246L));
+        assertFok(true, BID, 201000L, 245L);
+        assertFok(false, BID, 201000L, 246L);
     }
 
     @Test
-    public void canFillAskCountsOnlyLiquidityWithinLimit() {
+    public void fokAskCountsOnlyLiquidityWithinLimit() {
         // limit 81593: only the 40 @ 81593 level counts
-        assertTrue(canFill(ASK, 81593L, 40L));
-        assertFalse(canFill(ASK, 81593L, 41L));
+        assertFok(true, ASK, 81593L, 40L);
+        assertFok(false, ASK, 81593L, 41L);
 
         // limit 81200: 40 + 21 + 20 = 81
-        assertTrue(canFill(ASK, 81200L, 81L));
-        assertFalse(canFill(ASK, 81200L, 82L)); // 96 in total, but only 81 within the limit
+        assertFok(true, ASK, 81200L, 81L);
+        assertFok(false, ASK, 81200L, 82L); // 96 in total, but only 81 within the limit
+
+        // limit between two levels: 81200 counts, 10000 does not
+        assertFok(true, ASK, 10001L, 81L);
+        assertFok(false, ASK, 10001L, 82L);
 
         // limit below every bid: the whole side (96) counts
-        assertTrue(canFill(ASK, 9136L, 96L));
-        assertFalse(canFill(ASK, 9136L, 97L));
+        assertFok(true, ASK, 9136L, 96L);
+        assertFok(false, ASK, 9136L, 97L);
     }
 
     @Test
-    public void canFillIsFalseWithoutLiquidityWithinLimit() {
-        assertFalse(canFill(BID, 81598L, 1L)); // best ask is 81599
-        assertFalse(canFill(ASK, 81594L, 1L)); // best bid is 81593
+    public void fokIsRejectedWithoutLiquidityWithinLimit() {
+        assertFok(false, BID, 81598L, 1L); // best ask is 81599
+        assertFok(false, ASK, 81594L, 1L); // best bid is 81593
     }
 
     @Test
-    public void canFillIsFalseForNonPositiveSize() {
-        assertFalse(canFill(BID, 81600L, 0L));
-        assertFalse(canFill(BID, 81600L, -1L));
+    public void fokIsRejectedForNonPositiveSize() {
+        assertFok(false, BID, 81600L, 0L);
+        assertFok(false, BID, 81600L, -1L);
+        assertFok(false, ASK, 81200L, 0L);
     }
 
     @Test
-    public void canFillHonoursSelfTradeProtection() {
+    public void fokHonoursSelfTradeProtection() {
         // every resting order in the fixture belongs to UID_1
-        assertTrue(canFill(BID, 81600L, 175L, UID_1, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE));
-        assertFalse(canFill(BID, 81600L, 1L, UID_1, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST));
-        assertFalse(canFill(ASK, 81593L, 1L, UID_1, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST));
+        assertFok(true, BID, 81600L, 175L, UID_1, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE);
+        assertFok(true, ASK, 81200L, 81L, UID_1, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE);
+        assertFok(false, BID, 81600L, 1L, UID_1, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST);
+        assertFok(false, ASK, 81593L, 1L, UID_1, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST);
 
-        // another user is not affected by the setting
-        assertTrue(canFill(BID, 81600L, 175L, UID_2, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST));
+        // another user is not affected by the setting, the limit still applies
+        assertFok(true, BID, 81600L, 175L, UID_2, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST);
+        assertFok(false, BID, 81600L, 176L, UID_2, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST);
+        assertFok(true, ASK, 81200L, 81L, UID_2, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST);
+        assertFok(false, ASK, 81200L, 82L, UID_2, OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST);
     }
 
     @Test
     public void canFillDoesNotChangeTheBook() {
-        canFill(BID, 81600L, 175L);
-        canFill(BID, 81600L, 176L);
-        canFill(ASK, 81200L, 81L);
-        canFill(ASK, 81200L, 82L);
+        final OrdersProcessingConfiguration.SelfTradeProtectionMode stp = OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE;
+        IOrderBook.canFill(orderBook, fok(BID, 81600L, 175L, UID_2), stp);
+        IOrderBook.canFill(orderBook, fok(BID, 81600L, 176L, UID_2), stp);
+        IOrderBook.canFill(orderBook, fok(ASK, 81200L, 81L, UID_2), stp);
+        IOrderBook.canFill(orderBook, fok(ASK, 81200L, 82L, UID_2), stp);
 
         assertEquals(expectedState.build(), orderBook.getL2MarketDataSnapshot(25));
         orderBook.validateInternalState();

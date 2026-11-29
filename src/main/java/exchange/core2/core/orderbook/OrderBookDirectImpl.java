@@ -217,7 +217,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
 
     private void newOrderMatchFokBudget(final OrderCommand cmd) {
         final boolean canFill = cfgCancelNewestOnSelfTrade
-                ? IOrderBook.canFillBudget(this, cmd, cfgSelfTradeProtectionMode) // must stop at the first own order
+                ? canFillBudgetByOrders(cmd) // must stop at the first own order
                 : canFillBudgetByBuckets(cmd);
         if (canFill) {
             tryMatchInstantly(cmd, cmd);
@@ -228,13 +228,67 @@ public final class OrderBookDirectImpl implements IOrderBook {
 
     private void newOrderMatchFok(final OrderCommand cmd) {
         final boolean canFill = cfgCancelNewestOnSelfTrade
-                ? IOrderBook.canFill(this, cmd, cfgSelfTradeProtectionMode) // must stop at the first own order
+                ? canFillByOrders(cmd) // must stop at the first own order
                 : canFillByBuckets(cmd);
         if (canFill) {
             tryMatchInstantly(cmd, cmd);
         } else {
             eventsHelper.attachRejectEvent(cmd, cmd.size);
         }
+    }
+
+    /**
+     * Same result as {@link IOrderBook#canFill} with self-trade protection CANCEL_NEWEST.
+     * Walks the maker orders in execution order, so it sees each owner, and allocates nothing.
+     */
+    private boolean canFillByOrders(final OrderCommand cmd) {
+        if (cmd.size <= 0) {
+            return false;
+        }
+        final boolean buy = cmd.action == OrderAction.BID;
+        long remaining = cmd.size;
+        for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
+            if (buy ? makerOrder.price > cmd.price : makerOrder.price < cmd.price) {
+                return false;
+            }
+            if (makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
+                return false;
+            }
+            remaining -= Math.min(remaining, makerOrder.size - makerOrder.filled);
+            if (remaining == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Same result as {@link IOrderBook#canFillBudget} with self-trade protection CANCEL_NEWEST.
+     * Walks the maker orders in execution order, so it sees each owner, and allocates nothing.
+     */
+    private boolean canFillBudgetByOrders(final OrderCommand cmd) {
+        if (cmd.size <= 0) {
+            return false;
+        }
+        final boolean buy = cmd.action == OrderAction.BID;
+        long remaining = cmd.size;
+        long total = 0;
+        try {
+            for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
+                if (makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
+                    return false;
+                }
+                final long quantity = Math.min(remaining, makerOrder.size - makerOrder.filled);
+                total = Math.addExact(total, Math.multiplyExact(quantity, makerOrder.price));
+                remaining -= quantity;
+                if (remaining == 0) {
+                    return buy ? total <= cmd.price : total >= cmd.price;
+                }
+            }
+        } catch (ArithmeticException overflow) {
+            return false;
+        }
+        return false;
     }
 
     /**

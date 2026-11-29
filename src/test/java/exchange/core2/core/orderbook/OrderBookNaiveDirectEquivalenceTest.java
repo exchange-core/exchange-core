@@ -1,0 +1,192 @@
+/*
+ * Copyright 2019-2026 Maksim Zheravin
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package exchange.core2.core.orderbook;
+
+import exchange.core2.collections.objpool.ObjectsPool;
+import exchange.core2.core.common.CoreSymbolSpecification;
+import exchange.core2.core.common.L2MarketData;
+import exchange.core2.core.common.MatcherEventType;
+import exchange.core2.core.common.MatcherTradeEvent;
+import exchange.core2.core.common.OrderAction;
+import exchange.core2.core.common.OrderType;
+import exchange.core2.core.common.cmd.CommandResultCode;
+import exchange.core2.core.common.cmd.OrderCommand;
+import exchange.core2.core.common.config.LoggingConfiguration;
+import exchange.core2.core.common.config.OrdersProcessingConfiguration;
+import exchange.core2.core.common.config.OrdersProcessingConfiguration.SelfTradeProtectionMode;
+import exchange.core2.tests.util.TestConstants;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Runs the same random commands through the Naive and the Direct book and expects the same result codes,
+ * events and L2 after every command. Takers are IOC, FOK and FOK_BUDGET, three users share the book,
+ * so self-trade protection is hit often. FOK orders are also checked against the L2 snapshot.
+ */
+public class OrderBookNaiveDirectEquivalenceTest {
+
+    private static final CoreSymbolSpecification SPEC = TestConstants.SYMBOLSPECFEE_XBT_LTC;
+
+    private static final int SEEDS = 200;
+    private static final int COMMANDS = 400;
+
+    @Test
+    public void sameResultsWithoutSelfTradeProtection() {
+        run(SelfTradeProtectionMode.IGNORE);
+    }
+
+    @Test
+    public void sameResultsWithSelfTradeProtection() {
+        run(SelfTradeProtectionMode.CANCEL_NEWEST);
+    }
+
+    private static void run(final SelfTradeProtectionMode stp) {
+        final OrdersProcessingConfiguration cfg = OrdersProcessingConfiguration.builder().selfTradeProtectionMode(stp).build();
+        final Counters counters = new Counters();
+
+        for (int seed = 1; seed <= SEEDS; seed++) {
+            final Random rnd = new Random(seed);
+            final IOrderBook naive = new OrderBookNaiveImpl(SPEC, LoggingConfiguration.DEFAULT, cfg);
+            final IOrderBook direct = new OrderBookDirectImpl(SPEC, ObjectsPool.createDefaultTestPool(),
+                    OrderBookEventsHelper.NON_POOLED_EVENTS_HELPER, LoggingConfiguration.DEFAULT, cfg);
+            final List<UUID[]> placed = new ArrayList<>(); // {orderId, uid}
+            long nextId = 1;
+
+            for (int step = 0; step < COMMANDS; step++) {
+                final UUID uid = TestConstants.uidOf(1 + rnd.nextInt(3));
+                final OrderAction action = rnd.nextBoolean() ? OrderAction.BID : OrderAction.ASK;
+                final int kind = rnd.nextInt(20);
+                final OrderCommand cmd;
+                if (kind < 10) {
+                    // resting orders around 1000, sometimes crossing the spread
+                    final long price = action == OrderAction.BID ? 990 + rnd.nextInt(15) : 996 + rnd.nextInt(15);
+                    final UUID orderId = TestConstants.orderIdOf(nextId++);
+                    cmd = OrderCommand.newOrder(OrderType.GTC, orderId, uid, price,
+                            action == OrderAction.BID ? price + 50 : 0, 1 + rnd.nextInt(20), action);
+                    placed.add(new UUID[]{orderId, uid});
+                } else if (kind < 12 && !placed.isEmpty()) {
+                    final UUID[] order = placed.get(rnd.nextInt(placed.size()));
+                    cmd = OrderCommand.cancel(order[0], order[1]);
+                } else if (kind < 14) {
+                    final long price = 985 + rnd.nextInt(30);
+                    cmd = OrderCommand.newOrder(OrderType.IOC, TestConstants.orderIdOf(nextId++), uid, price,
+                            action == OrderAction.BID ? price + 7 : 0, 1 + rnd.nextInt(40), action);
+                } else if (kind < 18) {
+                    final long price = 980 + rnd.nextInt(40);
+                    cmd = OrderCommand.newOrder(OrderType.FOK, TestConstants.orderIdOf(nextId++), uid, price,
+                            action == OrderAction.BID ? price + 7 : 0, rnd.nextInt(60) - 2, action);
+                } else {
+                    final long size = 1 + rnd.nextInt(40);
+                    final long budget = size * (985 + rnd.nextInt(30));
+                    cmd = OrderCommand.newOrder(OrderType.FOK_BUDGET, TestConstants.orderIdOf(nextId++), uid, budget,
+                            action == OrderAction.BID ? budget : 0, size, action);
+                }
+
+                final String context = "stp=" + stp + " seed=" + seed + " step=" + step + " " + cmd;
+                final L2MarketData before = naive.getL2MarketDataSnapshot(Integer.MAX_VALUE);
+                final OrderCommand naiveCmd = cmd.copy();
+                final OrderCommand directCmd = cmd.copy();
+
+                assertEquals(IOrderBook.processCommand(naive, naiveCmd), IOrderBook.processCommand(direct, directCmd), context);
+                assertEquals(describe(naiveCmd), describe(directCmd), context);
+                final L2MarketData after = naive.getL2MarketDataSnapshot(Integer.MAX_VALUE);
+                assertEquals(after, direct.getL2MarketDataSnapshot(Integer.MAX_VALUE), context);
+                naive.validateInternalState();
+                direct.validateInternalState();
+
+                if (cmd.orderType == OrderType.FOK || cmd.orderType == OrderType.FOK_BUDGET) {
+                    checkAllOrNothing(cmd, naiveCmd.extractEvents(), before, after, stp, counters, context);
+                }
+            }
+        }
+
+        // the random flow must reach both outcomes, and fills across several price levels
+        assertTrue(counters.filled > 1000 && counters.rejected > 1000 && counters.multiLevel > 100, counters.toString());
+    }
+
+    private static void checkAllOrNothing(final OrderCommand cmd,
+                                          final List<MatcherTradeEvent> events,
+                                          final L2MarketData before,
+                                          final L2MarketData after,
+                                          final SelfTradeProtectionMode stp,
+                                          final Counters counters,
+                                          final String context) {
+        final boolean buy = cmd.action == OrderAction.BID;
+        final boolean rejected = events.size() == 1 && events.getFirst().eventType == MatcherEventType.REJECT;
+        if (rejected) {
+            counters.rejected++;
+            assertEquals(cmd.size, events.getFirst().size, context);
+            assertEquals(before, after, context + ": a rejected order changed the book");
+        } else {
+            counters.filled++;
+            long filled = 0;
+            for (MatcherTradeEvent event : events) {
+                assertEquals(MatcherEventType.TRADE, event.eventType, context);
+                if (cmd.orderType == OrderType.FOK) {
+                    assertTrue(buy ? event.price <= cmd.price : event.price >= cmd.price, context);
+                }
+                filled += event.size;
+            }
+            if (events.getFirst().price != events.getLast().price) {
+                counters.multiLevel++;
+            }
+            assertEquals(cmd.size, filled, context + ": partial fill");
+        }
+
+        if (cmd.orderType == OrderType.FOK && stp == SelfTradeProtectionMode.IGNORE) {
+            // without self-trade protection a FOK fills exactly when the volume at or better than the limit covers it
+            long withinLimit = 0;
+            final int levels = buy ? before.askSize : before.bidSize;
+            for (int i = 0; i < levels; i++) {
+                final long price = buy ? before.askPrices[i] : before.bidPrices[i];
+                if (buy ? price <= cmd.price : price >= cmd.price) {
+                    withinLimit += buy ? before.askVolumes[i] : before.bidVolumes[i];
+                }
+            }
+            assertEquals(cmd.size > 0 && withinLimit >= cmd.size, !rejected, context + " withinLimit=" + withinLimit);
+        }
+    }
+
+    private static List<String> describe(final OrderCommand cmd) {
+        final List<String> events = new ArrayList<>();
+        for (MatcherTradeEvent e : cmd.extractEvents()) {
+            events.add(e.eventType + " size=" + e.size + " price=" + e.price
+                    + " matched=" + e.matchedOrderIdHi + "/" + e.matchedOrderIdLo
+                    + " makerUid=" + e.matchedOrderUidHi + "/" + e.matchedOrderUidLo
+                    + " makerDone=" + e.matchedOrderCompleted + " takerDone=" + e.activeOrderCompleted
+                    + " hold=" + e.bidderHoldPrice);
+        }
+        return events;
+    }
+
+    private static final class Counters {
+        long filled;
+        long rejected;
+        long multiLevel;
+
+        @Override
+        public String toString() {
+            return "filled=" + filled + " rejected=" + rejected + " multiLevel=" + multiLevel;
+        }
+    }
+}

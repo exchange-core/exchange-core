@@ -220,7 +220,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
      * Fully matching orders are removed from orderId index
      * Should any trades occur - they sent to tradesConsumer
      *
-     * @param activeOrder     - GTC or IOC order to match
+     * @param activeOrder     - taker order to match (GTC, IOC, FOK or FOK_BUDGET)
      * @param matchingBuckets - sorted buckets map
      * @param filled          - current 'filled' value for the order
      * @param triggerCmd      - triggered command (taker)
