@@ -892,6 +892,78 @@ public abstract class OrderBookBaseTest {
         orderBook.validateInternalState();
     }
 
+    @Test
+    public void fokFillsWhenLevelVolumeOverflowsLong() {
+        // two resting orders per price level: each size fits into a long, their sum 2^63 does not
+        final long huge = 1L << 62;
+        for (OrdersProcessingConfiguration.SelfTradeProtectionMode stp : OrdersProcessingConfiguration.SelfTradeProtectionMode.values()) {
+            orderBook = createNewOrderBook(OrdersProcessingConfiguration.builder().selfTradeProtectionMode(stp).build());
+            fillFixture();
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(5001L), UID_1, 81598L, 0L, huge, ASK), SUCCESS);
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(5002L), UID_1, 81598L, 0L, huge, ASK), SUCCESS);
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(5003L), UID_1, 81594L, 82000L, huge, BID), SUCCESS);
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(5004L), UID_1, 81594L, 82000L, huge, BID), SUCCESS);
+
+            final OrderCommand[] takers = {
+                    fok(BID, 81598L, 1L, UID_2),
+                    fok(ASK, 81594L, 1L, UID_2),
+                    OrderCommand.newOrder(FOK_BUDGET, TestConstants.orderIdOf(5005L), UID_2, 81598L, 81598L, 1L, BID),
+                    OrderCommand.newOrder(FOK_BUDGET, TestConstants.orderIdOf(5006L), UID_2, 81594L, 0L, 1L, ASK)};
+            for (OrderCommand taker : takers) {
+                processAndValidate(taker, SUCCESS);
+                final List<MatcherTradeEvent> events = taker.extractEvents();
+                assertThat(stp + " " + taker.orderType + " " + taker.action, events.size(), is(1));
+                final boolean buy = taker.action == BID;
+                checkEventTrade(events.getFirst(), buy ? 5001L : 5003L, buy ? 81598L : 81594L, 1L);
+            }
+
+            for (long id = 5001L; id <= 5004L; id++) {
+                processAndValidate(OrderCommand.cancel(TestConstants.orderIdOf(id), UID_1), SUCCESS);
+            }
+            assertEquals(expectedState.build(), orderBook.getL2MarketDataSnapshot(Integer.MAX_VALUE));
+        }
+    }
+
+    @Test
+    public void levelKeepsItsOrdersWhenVolumeWrapsToZero() {
+        // 4 * 2^62 + 1 lots at one price: the level volume wraps to 1, and each command below takes one lot out of it
+        final long huge = 1L << 62;
+        final OrderCommand[] commands = {
+                OrderCommand.newOrder(IOC, TestConstants.orderIdOf(5010L), UID_2, 81598L, 81598L, 1L, BID),
+                OrderCommand.cancel(TestConstants.orderIdOf(5005L), UID_1),
+                OrderCommand.reduce(TestConstants.orderIdOf(5001L), UID_1, 1L), // partial reduce
+                OrderCommand.reduce(TestConstants.orderIdOf(5005L), UID_1, 1L), // removes the order
+                OrderCommand.update(TestConstants.orderIdOf(5005L), UID_1, 81597L)};
+        final long[] ordersLeftAt81598 = {5L, 4L, 5L, 4L, 4L};
+        final boolean[] order5005Removed = {false, true, false, true, false};
+
+        for (int i = 0; i < commands.length; i++) {
+            orderBook = createNewOrderBook();
+            fillFixture();
+            for (long id = 5001L; id <= 5004L; id++) {
+                processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(id), UID_1, 81598L, 0L, huge, ASK), SUCCESS);
+            }
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(5005L), UID_1, 81598L, 0L, 1L, ASK), SUCCESS);
+
+            final OrderCommand cmd = commands[i];
+            processAndValidate(cmd, SUCCESS);
+
+            // the level is still there with its orders, although its volume is 0 again
+            final L2MarketData snapshot = orderBook.getL2MarketDataSnapshot(Integer.MAX_VALUE);
+            final int level = Arrays.binarySearch(snapshot.askPrices, 81598L);
+            assertTrue(level >= 0, cmd.command + ": level 81598 is gone");
+            assertThat(cmd.command.name(), snapshot.askOrders[level], is(ordersLeftAt81598[i]));
+
+            // every order that is left can be cancelled, then the book is back to the fixture
+            for (long id = 5001L; id <= 5005L; id++) {
+                final boolean removedAlready = order5005Removed[i] && id == 5005L;
+                processAndValidate(OrderCommand.cancel(TestConstants.orderIdOf(id), UID_1),
+                        removedAlready ? MATCHING_UNKNOWN_ORDER_ID : SUCCESS);
+            }
+            assertEquals(expectedState.build(), orderBook.getL2MarketDataSnapshot(Integer.MAX_VALUE));
+        }
+    }
+
     // MARKETABLE GTC ORDERS
 
     @Test

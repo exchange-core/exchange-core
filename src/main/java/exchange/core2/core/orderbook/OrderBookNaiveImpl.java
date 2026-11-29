@@ -270,8 +270,8 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
             long price = bucket.getPrice();
 
-            // remove empty buckets
-            if (bucket.getTotalVolume() == 0) {
+            // remove empty buckets (by order count: the total volume is a sum of order sizes and can overflow a long)
+            if (bucket.getNumOrders() == 0) {
                 emptyBuckets.add(price);
             }
 
@@ -329,7 +329,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
         // remove order and whole bucket if its empty
         ordersBucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
-        if (ordersBucket.getTotalVolume() == 0) {
+        if (ordersBucket.getNumOrders() == 0) {
             buckets.remove(price);
         }
 
@@ -377,7 +377,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
             // canRemove order and whole bucket if it is empty
             ordersBucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
-            if (ordersBucket.getTotalVolume() == 0) {
+            if (ordersBucket.getNumOrders() == 0) {
                 buckets.remove(order.price);
             }
 
@@ -425,7 +425,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
         // take order out of the original bucket and clean bucket if its empty
         bucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
 
-        if (bucket.getTotalVolume() == 0) {
+        if (bucket.getNumOrders() == 0) {
             buckets.remove(price);
         }
 

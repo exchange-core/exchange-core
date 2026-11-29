@@ -216,10 +216,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
     }
 
     private void newOrderMatchFokBudget(final OrderCommand cmd) {
-        final boolean canFill = cfgCancelNewestOnSelfTrade
-                ? canFillBudgetByOrders(cmd) // must stop at the first own order
-                : canFillBudgetByBuckets(cmd);
-        if (canFill) {
+        if (canFillBudgetByOrders(cmd)) {
             tryMatchInstantly(cmd, cmd);
         } else {
             eventsHelper.attachRejectEvent(cmd, cmd.size);
@@ -227,19 +224,18 @@ public final class OrderBookDirectImpl implements IOrderBook {
     }
 
     private void newOrderMatchFok(final OrderCommand cmd) {
-        final boolean canFill = cfgCancelNewestOnSelfTrade
-                ? canFillByOrders(cmd) // must stop at the first own order
-                : canFillByBuckets(cmd);
-        if (canFill) {
+        if (canFillByOrders(cmd)) {
             tryMatchInstantly(cmd, cmd);
         } else {
             eventsHelper.attachRejectEvent(cmd, cmd.size);
         }
     }
 
+    // FOK checks walk orders, not price buckets: a bucket's volume is a sum of order sizes and can overflow a long.
+
     /**
-     * Same result as {@link IOrderBook#canFill} with self-trade protection CANCEL_NEWEST.
-     * Walks the maker orders in execution order, so it sees each owner, and allocates nothing.
+     * Same result as {@link IOrderBook#canFill}: walks the maker orders in execution order and allocates nothing.
+     * With self-trade protection CANCEL_NEWEST it stops at the first own order, as matching would.
      */
     private boolean canFillByOrders(final OrderCommand cmd) {
         if (cmd.size <= 0) {
@@ -251,7 +247,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
             if (buy ? makerOrder.price > cmd.price : makerOrder.price < cmd.price) {
                 return false;
             }
-            if (makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
+            if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
                 return false;
             }
             remaining -= Math.min(remaining, makerOrder.size - makerOrder.filled);
@@ -263,8 +259,8 @@ public final class OrderBookDirectImpl implements IOrderBook {
     }
 
     /**
-     * Same result as {@link IOrderBook#canFillBudget} with self-trade protection CANCEL_NEWEST.
-     * Walks the maker orders in execution order, so it sees each owner, and allocates nothing.
+     * Same result as {@link IOrderBook#canFillBudget}: walks the maker orders in execution order and allocates nothing.
+     * With self-trade protection CANCEL_NEWEST it stops at the first own order, as matching would.
      */
     private boolean canFillBudgetByOrders(final OrderCommand cmd) {
         if (cmd.size <= 0) {
@@ -275,7 +271,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
         long total = 0;
         try {
             for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
-                if (makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
+                if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
                     return false;
                 }
                 final long quantity = Math.min(remaining, makerOrder.size - makerOrder.filled);
@@ -284,64 +280,6 @@ public final class OrderBookDirectImpl implements IOrderBook {
                 if (remaining == 0) {
                     return buy ? total <= cmd.price : total >= cmd.price;
                 }
-            }
-        } catch (ArithmeticException overflow) {
-            return false;
-        }
-        return false;
-    }
-
-    /**
-     * Same result as {@link IOrderBook#canFill} without self-trade protection,
-     * but walks price buckets instead of orders and allocates nothing.
-     * Stops at the first price level beyond the limit price.
-     */
-    private boolean canFillByBuckets(final OrderCommand cmd) {
-        if (cmd.size <= 0) {
-            return false;
-        }
-        final boolean buy = cmd.action == OrderAction.BID;
-        DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder;
-        long remaining = cmd.size;
-        while (makerOrder != null) {
-            if (buy ? makerOrder.price > cmd.price : makerOrder.price < cmd.price) {
-                return false;
-            }
-            final Bucket bucket = makerOrder.parent;
-            remaining -= Math.min(remaining, bucket.volume);
-            if (remaining == 0) {
-                return true;
-            }
-            // first order of the next price
-            makerOrder = bucket.tail.prev;
-        }
-        return false;
-    }
-
-    /**
-     * Same result as {@link IOrderBook#canFillBudget} without self-trade protection,
-     * but walks price buckets instead of orders and allocates nothing.
-     * All orders of a bucket have the same price, and bucket volume is the sum of their unfilled sizes.
-     */
-    private boolean canFillBudgetByBuckets(final OrderCommand cmd) {
-        if (cmd.size <= 0) {
-            return false;
-        }
-        final boolean buy = cmd.action == OrderAction.BID;
-        DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder;
-        long remaining = cmd.size;
-        long total = 0;
-        try {
-            while (makerOrder != null) {
-                final Bucket bucket = makerOrder.parent;
-                final long quantity = Math.min(remaining, bucket.volume);
-                total = Math.addExact(total, Math.multiplyExact(quantity, makerOrder.price));
-                remaining -= quantity;
-                if (remaining == 0) {
-                    return buy ? total <= cmd.price : total >= cmd.price;
-                }
-                // first order of the next price
-                makerOrder = bucket.tail.prev;
             }
         } catch (ArithmeticException overflow) {
             return false;
