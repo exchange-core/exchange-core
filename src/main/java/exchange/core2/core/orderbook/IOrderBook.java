@@ -333,6 +333,79 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
         return false;
     }
 
+    /**
+     * IOC_BUDGET: how many lots fill in execution order while the average price stays within price / size
+     * (BID at most, ASK at least).
+     * Stops at the first own order under CANCEL_NEWEST, as matching would.
+     */
+    static long fillableBudgetLots(IOrderBook book, OrderCommand cmd,
+                                   OrdersProcessingConfiguration.SelfTradeProtectionMode stpMode) {
+        if (cmd.size <= 0) {
+            return 0;
+        }
+
+        final boolean buy = cmd.action == OrderAction.BID;
+        final Iterator<? extends IOrder> makers =
+                (buy ? book.askOrdersStream(true) : book.bidOrdersStream(true)).iterator();
+        long filled = 0;
+        long total = 0;
+        try {
+            while (makers.hasNext()) {
+                final IOrder maker = makers.next();
+                if (stpMode == OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST
+                        && maker.getUidHi() == cmd.uidHi && maker.getUidLo() == cmd.uidLo) {
+                    return filled;
+                }
+
+                final long makerPrice = maker.getPrice();
+                final long available = maker.getSize() - maker.getFilled();
+                final long taken = Math.min(Math.min(available, cmd.size - filled),
+                        lotsThatFit(buy, cmd.price, cmd.size, total, filled, makerPrice));
+                total = Math.addExact(total, Math.multiplyExact(taken, makerPrice));
+                filled += taken;
+
+                if (taken < available) {
+                    // lots left at this maker: the order is full or the next lot breaks the average
+                    return filled;
+                }
+            }
+        } catch (ArithmeticException overflow) {
+            // the total does not fit a long (only possible for a sell): stop filling, as FOK_BUDGET rejects
+        }
+        return filled;
+    }
+
+    /**
+     * How many more lots at {@code p} keep the average within price / size (BID at most, ASK at least),
+     * after {@code filled} lots for {@code total}: k from #183, or Long.MAX_VALUE when {@code p} itself is
+     * within the limit. Compares exact products; where one does not fit a long it returns 0, so the order
+     * stops filling early but never past the limit.
+     */
+    static long lotsThatFit(boolean buy, long price, long size, long total, long filled, long p) {
+        final long pTimesSize;
+        try {
+            pTimesSize = Math.multiplyExact(p, size);
+        } catch (ArithmeticException overflow) {
+            // p * size is above any long, so above price: within the limit for a sell (every lot fits);
+            // past it for a buy, where we stop as on any other overflow
+            return buy ? 0 : Long.MAX_VALUE;
+        }
+
+        if (buy ? pTimesSize <= price : pTimesSize >= price) {
+            return Long.MAX_VALUE; // p itself is within the limit: every lot fits
+        }
+
+        try {
+            // BID: k = (price * filled - total * size) / (p * size - price)
+            // ASK: k = (total * size - price * filled) / (price - p * size)
+            return buy
+                    ? Math.subtractExact(Math.multiplyExact(price, filled), Math.multiplyExact(total, size)) / (pTimesSize - price)
+                    : Math.subtractExact(Math.multiplyExact(total, size), Math.multiplyExact(price, filled)) / (price - pTimesSize);
+        } catch (ArithmeticException overflow) {
+            return 0;
+        }
+    }
+
     @FunctionalInterface
     interface OrderBookFactory {
 
