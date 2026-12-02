@@ -40,8 +40,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Runs the same random commands through the Naive and the Direct book and expects the same result codes,
- * events and L2 after every command. Takers are IOC, FOK and FOK_BUDGET, three users share the book,
- * so self-trade protection is hit often. FOK orders are also checked against the L2 snapshot.
+ * events and L2 after every command. Takers are IOC, FOK, FOK_BUDGET and IOC_BUDGET, three users share the book,
+ * so self-trade protection is hit often. FOK orders are also checked against the L2 snapshot, IOC_BUDGET orders
+ * against their average price limit.
  */
 public class OrderBookNaiveDirectEquivalenceTest {
 
@@ -75,7 +76,7 @@ public class OrderBookNaiveDirectEquivalenceTest {
             for (int step = 0; step < COMMANDS; step++) {
                 final UUID uid = TestConstants.uidOf(1 + rnd.nextInt(3));
                 final OrderAction action = rnd.nextBoolean() ? OrderAction.BID : OrderAction.ASK;
-                final int kind = rnd.nextInt(20);
+                final int kind = rnd.nextInt(22);
                 final OrderCommand cmd;
                 if (kind < 10) {
                     // resting orders around 1000, sometimes crossing the spread
@@ -95,10 +96,15 @@ public class OrderBookNaiveDirectEquivalenceTest {
                     final long price = 980 + rnd.nextInt(40);
                     cmd = OrderCommand.newOrder(OrderType.FOK, TestConstants.orderIdOf(nextId++), uid, price,
                             action == OrderAction.BID ? price + 7 : 0, rnd.nextInt(60) - 2, action);
-                } else {
+                } else if (kind < 20) {
                     final long size = 1 + rnd.nextInt(40);
                     final long budget = size * (985 + rnd.nextInt(30));
                     cmd = OrderCommand.newOrder(OrderType.FOK_BUDGET, TestConstants.orderIdOf(nextId++), uid, budget,
+                            action == OrderAction.BID ? budget : 0, size, action);
+                } else {
+                    final long size = 1 + rnd.nextInt(40);
+                    final long budget = size * 985 + rnd.nextInt((int) size * 30);
+                    cmd = OrderCommand.newOrder(OrderType.IOC_BUDGET, TestConstants.orderIdOf(nextId++), uid, budget,
                             action == OrderAction.BID ? budget : 0, size, action);
                 }
 
@@ -116,12 +122,59 @@ public class OrderBookNaiveDirectEquivalenceTest {
 
                 if (cmd.orderType == OrderType.FOK || cmd.orderType == OrderType.FOK_BUDGET) {
                     checkAllOrNothing(cmd, naiveCmd.extractEvents(), before, after, stp, counters, context);
+                } else if (cmd.orderType == OrderType.IOC_BUDGET) {
+                    checkAverageLimit(cmd, naiveCmd.extractEvents(), before, after, counters, context);
                 }
             }
         }
 
         // the random flow must reach both outcomes, and fills across several price levels
         assertTrue(counters.filled > 1000 && counters.rejected > 1000 && counters.multiLevel > 100, counters.toString());
+        // IOC_BUDGET must reach all three outcomes: filled completely, filled partly, nothing filled
+        assertTrue(counters.budgetFull > 100 && counters.budgetPartial > 100 && counters.budgetNone > 100, counters.toString());
+    }
+
+    /**
+     * IOC_BUDGET: the filled lots keep the average within price / size, one reject for the rest at the head of the chain,
+     * no trade reports the taker as completed when a reject follows, and a reject of the whole size leaves the book unchanged.
+     */
+    private static void checkAverageLimit(final OrderCommand cmd,
+                                          final List<MatcherTradeEvent> events,
+                                          final L2MarketData before,
+                                          final L2MarketData after,
+                                          final Counters counters,
+                                          final String context) {
+        final boolean buy = cmd.action == OrderAction.BID;
+        long filled = 0;
+        long total = 0;
+        long rejected = 0;
+        for (int i = 0; i < events.size(); i++) {
+            final MatcherTradeEvent event = events.get(i);
+            if (event.eventType == MatcherEventType.REJECT) {
+                assertEquals(0, i, context + ": the reject is not at the head of the chain");
+                rejected = event.size;
+            } else {
+                assertEquals(MatcherEventType.TRADE, event.eventType, context);
+                filled += event.size;
+                total += event.size * event.price;
+            }
+        }
+        assertEquals(cmd.size, filled + rejected, context + ": trades and reject do not add up to the size");
+        // prices around 1000 and sizes up to 40: the products fit a long
+        assertTrue(buy ? total * cmd.size <= cmd.price * filled : total * cmd.size >= cmd.price * filled,
+                context + ": average past the limit, filled=" + filled + " total=" + total);
+
+        if (rejected > 0) {
+            assertTrue(events.stream().skip(1).noneMatch(e -> e.activeOrderCompleted), context + ": a trade completes the taker before the reject");
+        }
+        if (filled == 0) {
+            counters.budgetNone++;
+            assertEquals(before, after, context + ": a rejected order changed the book");
+        } else if (rejected > 0) {
+            counters.budgetPartial++;
+        } else {
+            counters.budgetFull++;
+        }
     }
 
     private static void checkAllOrNothing(final OrderCommand cmd,
@@ -183,10 +236,14 @@ public class OrderBookNaiveDirectEquivalenceTest {
         long filled;
         long rejected;
         long multiLevel;
+        long budgetFull;
+        long budgetPartial;
+        long budgetNone;
 
         @Override
         public String toString() {
-            return "filled=" + filled + " rejected=" + rejected + " multiLevel=" + multiLevel;
+            return "filled=" + filled + " rejected=" + rejected + " multiLevel=" + multiLevel
+                    + " budgetFull=" + budgetFull + " budgetPartial=" + budgetPartial + " budgetNone=" + budgetNone;
         }
     }
 }
