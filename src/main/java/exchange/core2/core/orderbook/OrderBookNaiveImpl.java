@@ -130,7 +130,9 @@ public final class OrderBookNaiveImpl implements IOrderBook {
             case FOK:
                 newOrderMatchFok(cmd);
                 break;
-            // TODO IOC_BUDGET
+            case IOC_BUDGET:
+                newOrderMatchIocBudget(cmd);
+                break;
             default:
                 log.warn("Unsupported order type: {}", cmd);
                 eventsHelper.attachRejectEvent(cmd, cmd.size);
@@ -215,22 +217,45 @@ public final class OrderBookNaiveImpl implements IOrderBook {
                 .headMap(price, true);
     }
 
+    private void newOrderMatchIocBudget(final OrderCommand cmd) {
+        final long fillable = IOrderBook.fillableBudgetLots(this, cmd, cfgSelfTradeProtectionMode);
+        if (fillable > 0) {
+            // match only the lots the walk allowed, with no price limit (all buckets, as for FOK_BUDGET)
+            tryMatchInstantly(cmd, cmd.action == OrderAction.ASK ? bidBuckets : askBuckets, 0, cmd, fillable);
+        }
+        if (fillable < cmd.size) {
+            // matched up to the cap, so the last trade says the taker is completed: the reject below completes it
+            OrderBookEventsHelper.markLastTradeTakerNotCompleted(cmd);
+            eventsHelper.attachRejectEvent(cmd, cmd.size - fillable);
+        }
+    }
+
+    private long tryMatchInstantly(
+            final IOrder activeOrder,
+            final SortedMap<Long, OrdersBucketNaive> matchingBuckets,
+            long filled,
+            final OrderCommand triggerCmd) {
+        return tryMatchInstantly(activeOrder, matchingBuckets, filled, triggerCmd, activeOrder.getSize());
+    }
+
     /**
      * Match the order instantly to specified sorted buckets map
      * Fully matching orders are removed from orderId index
      * Should any trades occur - they sent to tradesConsumer
      *
-     * @param activeOrder     - taker order to match (GTC, IOC, FOK or FOK_BUDGET)
+     * @param activeOrder     - taker order to match (GTC, IOC, FOK, FOK_BUDGET or IOC_BUDGET)
      * @param matchingBuckets - sorted buckets map
      * @param filled          - current 'filled' value for the order
      * @param triggerCmd      - triggered command (taker)
+     * @param cap             - fill up to this size in total (already filled lots included); activeOrder.getSize() for no cap
      * @return new filled size
      */
     private long tryMatchInstantly(
             final IOrder activeOrder,
             final SortedMap<Long, OrdersBucketNaive> matchingBuckets,
             long filled,
-            final OrderCommand triggerCmd) {
+            final OrderCommand triggerCmd,
+            final long cap) {
 
 //        log.info("matchInstantly: {} {}", order, matchingBuckets);
 
@@ -238,7 +263,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
             return filled;
         }
 
-        final long orderSize = activeOrder.getSize();
+        final long orderSize = Math.min(activeOrder.getSize(), cap);
 
         MatcherTradeEvent eventsTail = null;
 

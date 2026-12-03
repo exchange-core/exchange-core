@@ -832,11 +832,14 @@ public final class RiskEngine implements WriteBytesMarshallable {
         } else {
 
             if (isBudgetOrder(cmd)) {
-                taker.accounts.addAndGet(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidTakerFeeForBudget(ev.size, ev.price, cmd.orderTakerFee, spec));
+                if (ev.nextEvent == null) {
+                    taker.accounts.addAndGet(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidTakerFeeForBudget(ev.size, ev.price, cmd.orderTakerFee, spec));
+                } else {
+                    taker.accounts.addAndGet(spec.quoteCurrency, ev.size * CoreArithmeticUtils.resolveFee(cmd.orderTakerFee, spec.takerFee));
+                }
             } else {
                 taker.accounts.addAndGet(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidHold(ev.size, ev.bidderHoldPrice, reservationFee(cmd, spec), spec));
             }
-            // TODO for OrderType.IOC_BUDGET - for REJECT should release leftover deposit after all trades calculated
         }
 
     }
@@ -937,10 +940,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
         if (taker != null) {
 
             if (isBudgetOrder(cmd)) {
-                // for FOK budget held sum calculated differently
+                // budget orders hold the whole budget: return what was not spent. The taker fee held for the
+                // rejected lots of a partially filled IOC_BUDGET is returned by the reject handler, not here.
                 takerSizePriceHeldSum = cmd.price;
             }
-            // TODO IOC_BUDGET - order can be partially rejected - need held taker fee correction
 
             final long unusedFee = reservationFee(cmd, spec) - takerFee;
             taker.accounts.addAndGet(quoteCurrency,
