@@ -67,7 +67,7 @@ public final class ExchangeApi {
 
     @FunctionalInterface
     private interface CommandTranslator<T> {
-        void translateTo(OrderCommand cmd, long seq, T arg);
+        void translateTo(OrderCommand cmd, T arg);
     }
 
     private static final class PromiseEntry {
@@ -170,7 +170,7 @@ public final class ExchangeApi {
     }
 
     private <T> void publishEvent(final CommandTranslator<T> translator, final T arg) {
-        publisher.publish((cmd, seq) -> translator.translateTo(cmd, seq, arg));
+        publisher.publish((cmd, _) -> translator.translateTo(cmd, arg));
     }
 
     public CompletableFuture<CommandResultCode> submitCommandAsync(ApiCommand cmd) {
@@ -249,7 +249,7 @@ public final class ExchangeApi {
         final long[] registeredSeq = {-1L};
         try {
             publisher.publish((cmd, seq) -> {
-                translator.translateTo(cmd, seq, apiCommand);
+                translator.translateTo(cmd, apiCommand);
                 registeredSeq[0] = seq;
                 registerPromise(seq, orderCommand -> future.complete(responseTranslator.apply(orderCommand)), future);
             });
@@ -474,7 +474,7 @@ public final class ExchangeApi {
     }
 
 
-    private static final CommandTranslator<ApiPlaceOrder> NEW_ORDER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiPlaceOrder> NEW_ORDER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.PLACE_ORDER;
         cmd.price = api.price;
         cmd.reserveBidPrice = api.reservePrice;
@@ -491,7 +491,7 @@ public final class ExchangeApi {
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiMoveOrder> MOVE_ORDER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiMoveOrder> MOVE_ORDER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.MOVE_ORDER;
         cmd.price = api.newPrice;
         cmd.setOrderId(api.orderId);
@@ -501,7 +501,7 @@ public final class ExchangeApi {
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiCancelOrder> CANCEL_ORDER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiCancelOrder> CANCEL_ORDER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.CANCEL_ORDER;
         cmd.setOrderId(api.orderId);
         cmd.symbol = api.symbol;
@@ -510,7 +510,7 @@ public final class ExchangeApi {
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiReduceOrder> REDUCE_ORDER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiReduceOrder> REDUCE_ORDER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.REDUCE_ORDER;
         cmd.setOrderId(api.orderId);
         cmd.symbol = api.symbol;
@@ -520,7 +520,7 @@ public final class ExchangeApi {
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiOrderBookRequest> ORDER_BOOK_REQUEST_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiOrderBookRequest> ORDER_BOOK_REQUEST_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.ORDER_BOOK_REQUEST;
         cmd.symbol = api.symbol;
         cmd.size = api.size;
@@ -528,35 +528,35 @@ public final class ExchangeApi {
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiAddUser> ADD_USER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiAddUser> ADD_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.ADD_USER;
         cmd.setUid(api.uid);
         cmd.timestamp = api.timestamp;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiSuspendUser> SUSPEND_USER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiSuspendUser> SUSPEND_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.SUSPEND_USER;
         cmd.setUid(api.uid);
         cmd.timestamp = api.timestamp;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiRemoveUser> REMOVE_USER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiRemoveUser> REMOVE_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.REMOVE_USER;
         cmd.setUid(api.uid);
         cmd.timestamp = api.timestamp;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiResumeUser> RESUME_USER_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiResumeUser> RESUME_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.RESUME_USER;
         cmd.setUid(api.uid);
         cmd.timestamp = api.timestamp;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiAdjustUserBalance> ADJUST_USER_BALANCE_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiAdjustUserBalance> ADJUST_USER_BALANCE_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.BALANCE_ADJUSTMENT;
         cmd.orderIdLo = api.transactionId;
         cmd.symbol = api.currency;
@@ -567,13 +567,13 @@ public final class ExchangeApi {
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiReset> RESET_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiReset> RESET_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.RESET;
         cmd.timestamp = api.timestamp;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    private static final CommandTranslator<ApiNop> NOP_TRANSLATOR = (cmd, seq, api) -> {
+    private static final CommandTranslator<ApiNop> NOP_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.NOP;
         cmd.timestamp = api.timestamp;
         cmd.resultCode = CommandResultCode.NEW;

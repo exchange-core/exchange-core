@@ -48,7 +48,7 @@ final class OrderCommandFrame {
     static final int OFFSET_ORDER_MAKER_FEE = 11;
 
     private static final OrderCommandType[] CMD_BY_CODE = new OrderCommandType[256];
-    private static final OrderType[] ORDER_TYPE_BY_CODE = new OrderType[16];
+    private static final OrderType[] ORDER_TYPE_BY_CODE = new OrderType[256];
 
     static {
         for (final OrderCommandType type : OrderCommandType.values()) {
