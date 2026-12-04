@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-public final class OrderCommand implements IOrder {
+public class OrderCommand implements IOrder {
 
     public static final int LEGACY_WITHDRAWAL_REPLAY = 1 << 1;
 

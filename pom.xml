@@ -71,6 +71,19 @@
             <version>3.4.4</version>
         </dependency>
 
+        <!-- Revelator -->
+        <dependency>
+            <groupId>exchange.core2</groupId>
+            <artifactId>revelator</artifactId>
+            <version>0.6.1</version>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.slf4j</groupId>
+                    <artifactId>slf4j-api</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
         <!-- logging -->
         <dependency>
             <groupId>org.slf4j</groupId>

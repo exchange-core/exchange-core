@@ -93,6 +93,8 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private long writtenBytes = 0;
 
+    private long lastJournalTimestamp = 0;
+
     private static final int MAX_COMMAND_SIZE_BYTES = 256;
 
     private record JournalPosition(long sequenceOffset, long afterRingSequence) {}
@@ -275,23 +277,21 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         final OrderCommandType cmdType = cmd.command;
 
         if (cmdType == OrderCommandType.SHUTDOWN_SIGNAL) {
-            if (channel != null) {
-                try {
-                    flushBufferSync(false, cmd.timestamp);
-                    log.debug("Shutdown signal received, flushed to disk");
-                } finally {
-                    raf.close();
-                    raf = null;
-                    channel = null;
-                }
+            if (cmd.timestamp != 0) {
+                lastJournalTimestamp = cmd.timestamp;
             }
+            closeJournal();
             return;
         }
 
         if (!cmdType.isMutate()) {
-            // skip queries
+            if (eob) {
+                flushJournal();
+            }
             return;
         }
+
+        lastJournalTimestamp = cmd.timestamp;
 
         if (channel == null) {
             startNewFile(cmd.timestamp);
@@ -431,6 +431,27 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             flushBufferSync(false, cmd.timestamp);
         }
 
+    }
+
+    public void flushJournal() throws IOException {
+        if (channel != null && journalWriteBuffer.position() > 0) {
+            flushBufferSync(false, lastJournalTimestamp);
+        }
+    }
+
+    public void closeJournal() throws IOException {
+        if (channel != null) {
+            try {
+                if (journalWriteBuffer.position() > 0) {
+                    flushBufferSync(false, lastJournalTimestamp);
+                }
+                log.debug("Shutdown signal received, flushed to disk");
+            } finally {
+                raf.close();
+                raf = null;
+                channel = null;
+            }
+        }
     }
 
     @Override

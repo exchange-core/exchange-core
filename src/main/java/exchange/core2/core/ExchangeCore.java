@@ -15,46 +15,42 @@
  */
 package exchange.core2.core;
 
-import com.lmax.disruptor.EventHandler;
-import com.lmax.disruptor.EventTranslator;
-import com.lmax.disruptor.RingBuffer;
-import com.lmax.disruptor.TimeoutException;
-import com.lmax.disruptor.dsl.Disruptor;
-import com.lmax.disruptor.dsl.EventHandlerGroup;
-import com.lmax.disruptor.dsl.ProducerType;
-import exchange.core2.core.common.CoreWaitStrategy;
-import exchange.core2.core.common.MatcherEventType;
-import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
-import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.orderbook.IOrderBook;
-import exchange.core2.core.processors.*;
+import exchange.core2.core.pipeline.DisruptorExchangePipeline;
+import exchange.core2.core.pipeline.IExchangePipeline;
+import exchange.core2.core.pipeline.RevelatorExchangePipeline;
+import exchange.core2.core.processors.MatchingEngineRouter;
+import exchange.core2.core.processors.RiskEngine;
+import exchange.core2.core.processors.SharedPool;
 import exchange.core2.core.processors.journaling.ISerializationProcessor;
 import exchange.core2.core.utils.AffinityThreadFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.function.ObjLongConsumer;
 import java.util.stream.IntStream;
 
 /**
  * Main exchange core class.
- * Builds configuration and starts disruptor.
+ * Builds configuration and starts the configured messaging pipeline.
  */
 public final class ExchangeCore {
 
     private static final Logger log = LoggerFactory.getLogger(ExchangeCore.class);
 
-    private final Disruptor<OrderCommand> disruptor;
-
-    private final RingBuffer<OrderCommand> ringBuffer;
+    private final IExchangePipeline pipeline;
 
     private final ExchangeApi api;
 
@@ -71,7 +67,8 @@ public final class ExchangeCore {
 
     /**
      * Exchange core constructor.
-     *  @param resultsConsumer       - custom consumer of processed commands
+     *
+     * @param resultsConsumer       - custom consumer of processed commands
      * @param exchangeConfiguration - exchange configuration
      */
     public ExchangeCore(final ObjLongConsumer<OrderCommand> resultsConsumer,
@@ -82,24 +79,7 @@ public final class ExchangeCore {
         this.exchangeConfiguration = exchangeConfiguration;
 
         final PerformanceConfiguration perfCfg = exchangeConfiguration.getPerformanceCfg();
-
-        final int ringBufferSize = perfCfg.getRingBufferSize();
-
         final ThreadFactory threadFactory = perfCfg.getThreadFactory();
-
-        final CoreWaitStrategy coreWaitStrategy = perfCfg.getWaitStrategy();
-
-        this.disruptor = new Disruptor<>(
-                OrderCommand::new,
-                ringBufferSize,
-                threadFactory,
-                ProducerType.MULTI, // multiple gateway threads are writing
-                coreWaitStrategy.getDisruptorWaitStrategyFactory().get());
-
-        this.ringBuffer = disruptor.getRingBuffer();
-
-        this.api = new ExchangeApi(ringBuffer, perfCfg.getBinaryCommandsLz4CompressorFactory().get());
-
         final IOrderBook.OrderBookFactory orderBookFactory = perfCfg.getOrderBookFactory();
 
         final int matchingEnginesNum = perfCfg.getMatchingEnginesNum();
@@ -115,17 +95,7 @@ public final class ExchangeCore {
         final int chainLength = EVENTS_POOLING ? 1024 : 1;
         final SharedPool sharedPool = new SharedPool(poolInitialSize * 4, poolInitialSize, chainLength);
 
-        // creating and attaching exceptions handler
-        final DisruptorExceptionHandler<OrderCommand> exceptionHandler = new DisruptorExceptionHandler<>("main", (ex, seq) -> {
-            log.error("Exception thrown on sequence={}", seq, ex);
-            // TODO re-throw exception on publishing
-            ringBuffer.publishEvent(SHUTDOWN_SIGNAL_TRANSLATOR);
-            disruptor.shutdown();
-        });
-
-        disruptor.setDefaultExceptionHandler(exceptionHandler);
-
-        // Initialize the engine shards on the same CPU socket as the Disruptor.
+        // Initialize the engine shards on the same CPU socket as the pipeline.
         final ConcurrentLinkedQueue<Thread> loaderThreads = new ConcurrentLinkedQueue<>();
         final ThreadFactory loaderThreadFactory = threadFactory instanceof AffinityThreadFactory
                 ? task -> {
@@ -136,7 +106,7 @@ public final class ExchangeCore {
                 : threadFactory;
         final ExecutorService loaderExecutor = Executors.newFixedThreadPool(matchingEnginesNum + riskEnginesNum, loaderThreadFactory);
 
-        final EventHandler<OrderCommand>[] matchingEngineHandlers;
+        final List<MatchingEngineRouter> matchingEngines;
         final List<RiskEngine> riskEngines;
         try {
             final List<CompletableFuture<MatchingEngineRouter>> matchingEngineFutures = IntStream.range(0, matchingEnginesNum)
@@ -151,10 +121,7 @@ public final class ExchangeCore {
                             loaderExecutor))
                     .toList();
 
-            matchingEngineHandlers = matchingEngineFutures.stream()
-                    .map(CompletableFuture::join)
-                    .map(mer -> (EventHandler<OrderCommand>) (cmd, seq, eob) -> mer.processOrder(seq, cmd))
-                    .toArray(ExchangeCore::newEventHandlersArray);
+            matchingEngines = matchingEngineFutures.stream().map(CompletableFuture::join).toList();
             riskEngines = riskEngineFutures.stream().map(CompletableFuture::join).toList();
         } finally {
             loaderExecutor.shutdown();
@@ -170,62 +137,18 @@ public final class ExchangeCore {
             }
         }
 
-        final List<TwoStepMasterProcessor> procR1 = new ArrayList<>(riskEnginesNum);
-        final List<TwoStepSlaveProcessor> procR2 = new ArrayList<>(riskEnginesNum);
+        final PipelineType pipelineType = perfCfg.getPipelineType();
+        this.pipeline = switch (pipelineType) {
+            case DISRUPTOR -> new DisruptorExchangePipeline(
+                    resultsConsumer, matchingEngines, riskEngines, serializationProcessor, sharedPool, exchangeConfiguration, false);
+            case DISRUPTOR_SINGLE -> new DisruptorExchangePipeline(
+                    resultsConsumer, matchingEngines, riskEngines, serializationProcessor, sharedPool, exchangeConfiguration, true);
+            case REVELATOR -> new RevelatorExchangePipeline(
+                    resultsConsumer, matchingEngines, riskEngines, serializationProcessor, exchangeConfiguration);
+        };
 
-        // 1. grouping processor (G)
-        final EventHandlerGroup<OrderCommand> afterGrouping =
-                disruptor.handleEventsWith((rb, bs) -> new GroupingProcessor(rb, rb.newBarrier(bs), perfCfg, coreWaitStrategy, sharedPool));
-
-        // 2. [journaling (J)] in parallel with risk hold (R1) + matching engine (ME)
-
-        boolean enableJournaling = serializationCfg.isEnableJournaling();
-        final EventHandler<OrderCommand> jh = enableJournaling ? serializationProcessor::writeToJournal : null;
-
-        if (enableJournaling) {
-            afterGrouping.handleEventsWith(jh);
-        }
-
-        // Compose the groups without registering the same master processors a second time.
-        final EventHandlerGroup<OrderCommand> afterRisk = IntStream.range(0, riskEnginesNum)
-                .mapToObj(idx -> afterGrouping.handleEventsWith((rb, bs) -> {
-                    final RiskEngine riskEngine = riskEngines.get(idx);
-                    final TwoStepMasterProcessor r1 = new TwoStepMasterProcessor(rb, rb.newBarrier(bs), riskEngine::preProcessCommand, exceptionHandler, coreWaitStrategy, "R1_" + idx);
-                    procR1.add(r1);
-                    return r1;
-                }))
-                .reduce(EventHandlerGroup::and)
-                .orElseGet(() -> disruptor.after(new TwoStepMasterProcessor[0]));
-
-        afterRisk.handleEventsWith(matchingEngineHandlers);
-
-        // 3. risk release (R2) after matching engine (ME)
-        final EventHandlerGroup<OrderCommand> afterMatchingEngine = disruptor.after(matchingEngineHandlers);
-
-        IntStream.range(0, riskEnginesNum).forEach(idx -> afterMatchingEngine.handleEventsWith(
-                (rb, bs) -> {
-                    final RiskEngine riskEngine = riskEngines.get(idx);
-                    final TwoStepSlaveProcessor r2 = new TwoStepSlaveProcessor(rb, rb.newBarrier(bs), riskEngine::handlerRiskRelease, exceptionHandler, "R2_" + idx);
-                    procR2.add(r2);
-                    return r2;
-                }));
-
-
-        // 4. results handler (E) after matching engine (ME) + [journaling (J)]
-        final EventHandlerGroup<OrderCommand> mainHandlerGroup = enableJournaling
-                ? disruptor.after(arraysAddHandler(matchingEngineHandlers, jh))
-                : afterMatchingEngine;
-
-        final ResultsHandler resultsHandler = new ResultsHandler(resultsConsumer);
-
-        mainHandlerGroup.handleEventsWith((cmd, seq, eob) -> {
-            resultsHandler.onEvent(cmd, seq, eob);
-            api.processResult(seq, cmd); // TODO SLOW ?(volatile operations)
-            releaseLargeResponse(cmd);
-        });
-
-        // attach slave processors to master processor
-        IntStream.range(0, riskEnginesNum).forEach(i -> procR1.get(i).setSlaveProcessor(procR2.get(i)));
+        this.api = new ExchangeApi(pipeline, perfCfg.getBinaryCommandsLz4CompressorFactory().get());
+        this.pipeline.attachApi(this.api);
     }
 
     /**
@@ -235,20 +158,12 @@ public final class ExchangeCore {
      * prices from the price fields the matching engine fills.
      */
     static void releaseLargeResponse(final OrderCommand cmd) {
-        if (cmd.command == OrderCommandType.ORDER_BOOK_REQUEST) {
-            cmd.marketData = null;
-        } else if (!EVENTS_POOLING
-                && cmd.matcherEvent != null
-                && cmd.matcherEvent.eventType == MatcherEventType.BINARY_EVENT) {
-            // The grouping processor reclaims pooled chains when it reuses the slot.
-            cmd.matcherEvent = null;
-        }
+        IExchangePipeline.releaseLargeResponse(cmd);
     }
 
     public synchronized void startup() {
         if (!started) {
-            log.debug("Starting disruptor...");
-            disruptor.start();
+            pipeline.start();
             started = true;
 
             serializationProcessor.replayJournalFullAndThenEnableJouraling(exchangeConfiguration.getInitStateCfg(), api);
@@ -264,13 +179,8 @@ public final class ExchangeCore {
         return api;
     }
 
-    private static final EventTranslator<OrderCommand> SHUTDOWN_SIGNAL_TRANSLATOR = (cmd, seq) -> {
-        cmd.command = OrderCommandType.SHUTDOWN_SIGNAL;
-        cmd.resultCode = CommandResultCode.NEW;
-    };
-
     /**
-     * shut down disruptor
+     * shut down exchange core pipeline
      */
     public synchronized void shutdown() {
         shutdown(-1, TimeUnit.MILLISECONDS);
@@ -285,27 +195,8 @@ public final class ExchangeCore {
     public synchronized void shutdown(final long timeout, final TimeUnit timeUnit) {
         if (!stopped) {
             stopped = true;
-            // TODO stop accepting new events first
-            try {
-                log.info("Shutdown disruptor...");
-                ringBuffer.publishEvent(SHUTDOWN_SIGNAL_TRANSLATOR);
-                disruptor.shutdown(timeout, timeUnit);
-                log.info("Disruptor stopped");
-            } catch (TimeoutException e) {
-                throw new IllegalStateException("could not stop a disruptor gracefully. Not all events may be executed.");
-            }
+            pipeline.shutdown(timeout, timeUnit);
         }
-    }
-
-    private static EventHandler<OrderCommand>[] arraysAddHandler(EventHandler<OrderCommand>[] handlers, EventHandler<OrderCommand> extraHandler) {
-        final EventHandler<OrderCommand>[] result = Arrays.copyOf(handlers, handlers.length + 1);
-        result[handlers.length] = extraHandler;
-        return result;
-    }
-
-    @SuppressWarnings(value = {"unchecked"})
-    private static EventHandler<OrderCommand>[] newEventHandlersArray(int size) {
-        return new EventHandler[size];
     }
 
     public static ExchangeCoreBuilder builder() {
@@ -320,7 +211,7 @@ public final class ExchangeCore {
         }
 
         /**
-         * @param resultsConsumer       - custom consumer of processed commands
+         * @param resultsConsumer - custom consumer of processed commands
          * @return {@code this}.
          */
         public ExchangeCoreBuilder resultsConsumer(ObjLongConsumer<OrderCommand> resultsConsumer) {
