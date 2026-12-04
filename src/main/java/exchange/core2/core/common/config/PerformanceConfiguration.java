@@ -102,6 +102,11 @@ public final class PerformanceConfiguration {
      */
     private final Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory;
 
+    /*
+     * Messaging pipeline backend
+     */
+    private final PipelineType pipelineType;
+
     @Override
     public String toString() {
         return "PerformanceConfiguration{" +
@@ -116,6 +121,7 @@ public final class PerformanceConfiguration {
                 ", waitStrategy=" + waitStrategy +
                 ", orderBookFactory=" + (orderBookFactory == null ? null : orderBookFactory.getClass().getSimpleName()) +
                 ", binaryCommandsLz4CompressorFactory=" + (binaryCommandsLz4CompressorFactory == null ? null : binaryCommandsLz4CompressorFactory.getClass().getSimpleName()) +
+                ", pipelineType=" + pipelineType +
                 '}';
     }
 
@@ -181,6 +187,34 @@ public final class PerformanceConfiguration {
             CoreWaitStrategy waitStrategy,
             IOrderBook.OrderBookFactory orderBookFactory,
             Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory) {
+        this(
+                ringBufferSize,
+                matchingEnginesNum,
+                riskEnginesNum,
+                msgsInGroupLimit,
+                maxGroupDurationNs,
+                sendL2ForEveryCmd,
+                l2RefreshDepth,
+                threadFactory,
+                waitStrategy,
+                orderBookFactory,
+                binaryCommandsLz4CompressorFactory,
+                null);
+    }
+
+    public PerformanceConfiguration(
+            int ringBufferSize,
+            int matchingEnginesNum,
+            int riskEnginesNum,
+            int msgsInGroupLimit,
+            int maxGroupDurationNs,
+            boolean sendL2ForEveryCmd,
+            int l2RefreshDepth,
+            ThreadFactory threadFactory,
+            CoreWaitStrategy waitStrategy,
+            IOrderBook.OrderBookFactory orderBookFactory,
+            Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory,
+            PipelineType pipelineType) {
         this.ringBufferSize = ringBufferSize;
         this.matchingEnginesNum = matchingEnginesNum;
         this.riskEnginesNum = riskEnginesNum;
@@ -192,6 +226,7 @@ public final class PerformanceConfiguration {
         this.waitStrategy = waitStrategy;
         this.orderBookFactory = orderBookFactory;
         this.binaryCommandsLz4CompressorFactory = binaryCommandsLz4CompressorFactory;
+        this.pipelineType = pipelineType != null ? pipelineType : PipelineType.defaultFromSystemProperty();
     }
 
     public static PerformanceConfigurationBuilder builder() {
@@ -242,6 +277,10 @@ public final class PerformanceConfiguration {
         return this.binaryCommandsLz4CompressorFactory;
     }
 
+    public PipelineType getPipelineType() {
+        return this.pipelineType;
+    }
+
     public static class PerformanceConfigurationBuilder {
         private int ringBufferSize;
         private int matchingEnginesNum;
@@ -254,6 +293,7 @@ public final class PerformanceConfiguration {
         private CoreWaitStrategy waitStrategy;
         private IOrderBook.OrderBookFactory orderBookFactory;
         private Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory;
+        private PipelineType pipelineType;
 
         PerformanceConfigurationBuilder() {
         }
@@ -313,6 +353,11 @@ public final class PerformanceConfiguration {
             return this;
         }
 
+        public PerformanceConfigurationBuilder pipelineType(PipelineType pipelineType) {
+            this.pipelineType = pipelineType;
+            return this;
+        }
+
         public PerformanceConfiguration build() {
             return new PerformanceConfiguration(
                     this.ringBufferSize,
@@ -325,7 +370,8 @@ public final class PerformanceConfiguration {
                     this.threadFactory,
                     this.waitStrategy,
                     this.orderBookFactory,
-                    this.binaryCommandsLz4CompressorFactory);
+                    this.binaryCommandsLz4CompressorFactory,
+                    this.pipelineType);
         }
 
         @Override
@@ -340,7 +386,8 @@ public final class PerformanceConfiguration {
                     + ", threadFactory=" + this.threadFactory
                     + ", waitStrategy=" + this.waitStrategy
                     + ", orderBookFactory=" + this.orderBookFactory
-                    + ", binaryCommandsLz4CompressorFactory=" + this.binaryCommandsLz4CompressorFactory + ")";
+                    + ", binaryCommandsLz4CompressorFactory=" + this.binaryCommandsLz4CompressorFactory
+                    + ", pipelineType=" + this.pipelineType + ")";
         }
     }
 }
