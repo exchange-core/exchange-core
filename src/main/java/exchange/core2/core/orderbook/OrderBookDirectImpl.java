@@ -317,6 +317,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
     /**
      * Same result as {@link IOrderBook#fillableBudgetLots}: walks the maker orders in execution order and allocates nothing.
      * With self-trade protection CANCEL_NEWEST it stops at the first own order, as matching would.
+     * Expired orders do not count: matching removes them.
      */
     private long fillableBudgetByOrders(final OrderCommand cmd) {
         if (cmd.size <= 0) {
@@ -325,23 +326,24 @@ public final class OrderBookDirectImpl implements IOrderBook {
         final boolean buy = cmd.action == OrderAction.BID;
         long filled = 0;
         long total = 0;
-        try {
-            for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
-                if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
-                    return filled;
-                }
-                final long available = makerOrder.size - makerOrder.filled;
-                final long taken = Math.min(Math.min(available, cmd.size - filled),
-                        IOrderBook.lotsThatFit(buy, cmd.price, cmd.size, total, filled, makerOrder.price));
-                total = Math.addExact(total, Math.multiplyExact(taken, makerOrder.price));
-                filled += taken;
-                if (taken < available) {
-                    // lots left at this maker: the order is full or the next lot breaks the average
-                    return filled;
-                }
+        final long nowNs = cmd.timestamp;
+        for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
+            if (IOrder.isExpired(makerOrder.expireAt, nowNs)) {
+                // matching will remove it
+                continue;
             }
-        } catch (ArithmeticException overflow) {
-            // the total does not fit a long (only possible for a sell): stop filling, as FOK_BUDGET rejects
+            if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
+                return filled;
+            }
+            final long available = makerOrder.size - makerOrder.filled;
+            final long taken = IOrderBook.lotsThatFit(buy, cmd.price, cmd.size, total, filled, makerOrder.price,
+                    Math.min(available, cmd.size - filled));
+            total += taken * makerOrder.price; // lotsThatFit checked that this fits a long
+            filled += taken;
+            if (taken < available) {
+                // lots left at this maker: the order is full or the next lot breaks the average
+                return filled;
+            }
         }
         return filled;
     }
@@ -491,7 +493,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
         }
 
         // return filled amount
-        return takerOrder.getSize() - remainingSize;
+        return orderSize - remainingSize;
     }
 
     private static MatcherTradeEvent appendEvent(final OrderCommand cmd,

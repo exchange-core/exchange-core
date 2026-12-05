@@ -309,6 +309,106 @@ public abstract class ITFeesExchange {
 
     @Test
     @Timeout(10)
+    public void shouldProcessFees_BidGtcMakers_AskIocBudgetTaker_RejectThenPartialFill() throws Exception {
+
+        try (final ExchangeTestContainer container = ExchangeTestContainer.create(getPerformanceConfiguration())) {
+            container.initFeeSymbols();
+
+            // buyer (maker): two resting bids, 600 lots @ 11,600 and 600 lots @ 11,500
+            final long ltcAmount = 200_000_000_000L;
+            container.createUserWithMoney(UID_1, CURRENECY_LTC, ltcAmount);
+            final long priceAbove = 11_600L;
+            final long priceBelow = 11_500L;
+            for (long[] o : new long[][]{{101L, priceAbove}, {102L, priceBelow}}) {
+                container.submitCommandSync(ApiPlaceOrder.builder()
+                        .uid(UID_1)
+                        .orderId(TestConstants.orderIdOf(o[0]))
+                        .price(o[1])
+                        .reservePrice(o[1])
+                        .size(600L)
+                        .action(OrderAction.BID)
+                        .orderType(GTC)
+                        .symbol(SYMBOL_EXCHANGE_FEE)
+                        .build(), cmd -> assertThat(cmd.resultCode, is(CommandResultCode.SUCCESS)));
+            }
+
+            // seller (taker)
+            final long btcAmount = 2_000_000_000L;
+            container.createUserWithMoney(UID_2, CURRENECY_XBT, btcAmount);
+
+            // case 1: IOC_BUDGET SELL 1,000 lots, expectation 11,601,000 (average 11,601): the best bid is below the average
+            final long expectation1 = 11_601_000L;
+            container.submitCommandSync(ApiPlaceOrder.builder()
+                    .uid(UID_2)
+                    .orderId(TestConstants.orderIdOf(103L))
+                    .price(expectation1)
+                    .size(1000L)
+                    .action(OrderAction.ASK)
+                    .orderType(OrderType.IOC_BUDGET)
+                    .symbol(SYMBOL_EXCHANGE_FEE)
+                    .build(), cmd -> assertThat(cmd.resultCode, is(CommandResultCode.SUCCESS)));
+
+            // the whole size is rejected: the seller gets all the held XBT back
+            container.validateUserState(UID_2, profile -> {
+                assertThat(profile.getAccounts().get(CURRENECY_XBT), is(btcAmount));
+                assertThat(profile.getAccounts().get(CURRENECY_LTC), is(0L));
+                assertTrue(profile.fetchIndexedOrders().isEmpty());
+            });
+            container.validateUserState(UID_1, profile -> assertThat(profile.fetchIndexedOrders().size(), is(2)));
+            final TotalCurrencyBalanceReportResult totalBal1 = container.totalBalanceReport();
+            assertTrue(totalBal1.isGlobalBalancesAllZero());
+            assertThat(totalBal1.getFees().get(CURRENECY_LTC), is(0L));
+
+            // case 2: IOC_BUDGET SELL 1,000 lots, expectation 11,570,000 (average 11,570): fills into the 11,500 bid
+            final long expectation2 = 11_570_000L;
+            container.submitCommandSync(ApiPlaceOrder.builder()
+                    .uid(UID_2)
+                    .orderId(TestConstants.orderIdOf(104L))
+                    .price(expectation2)
+                    .size(1000L)
+                    .action(OrderAction.ASK)
+                    .orderType(OrderType.IOC_BUDGET)
+                    .symbol(SYMBOL_EXCHANGE_FEE)
+                    .build(), cmd -> assertThat(cmd.resultCode, is(CommandResultCode.SUCCESS)));
+
+            // the average limit of 11,570 per lot: 600 @ 11,600 leave 600 x 30 = 18,000 spare,
+            // each lot @ 11,500 is 70 under it, so 18,000 / 70 = 257 more fit; the other 143 are rejected
+            final long filledLots = 600L + 257L;
+            final long tradeTotal = 600L * priceAbove + 257L * priceBelow; // in price steps
+            final long lotInSatoshi = SYMBOLSPECFEE_XBT_LTC.baseScaleK;
+
+            // seller gets the trades minus the taker fee per filled lot; the XBT held for the rejected lots comes back
+            final long sellerLtcAfter2 = tradeTotal * step - filledLots * takerFee;
+            final long sellerXbtAfter2 = btcAmount - filledLots * lotInSatoshi;
+            // buyer pays the trades and the maker fee per filled lot; the 343 lots left @ 11,500 stay held
+            // at their reserve price plus the taker fee
+            final long lotsLeft = 1200L - filledLots;
+            final long buyerLtcAfter2 = ltcAmount - (tradeTotal * step + filledLots * makerFee)
+                    - (priceBelow * step + takerFee) * lotsLeft;
+            final long buyerXbtAfter2 = filledLots * lotInSatoshi;
+            final long feesAfter2 = filledLots * (takerFee + makerFee);
+            container.validateUserState(UID_2, profile -> {
+                assertThat(profile.getAccounts().get(CURRENECY_LTC), is(sellerLtcAfter2));
+                assertThat(profile.getAccounts().get(CURRENECY_XBT), is(sellerXbtAfter2));
+                assertTrue(profile.fetchIndexedOrders().isEmpty());
+            });
+            container.validateUserState(UID_1, profile -> {
+                assertThat(profile.getAccounts().get(CURRENECY_LTC), is(buyerLtcAfter2));
+                assertThat(profile.getAccounts().get(CURRENECY_XBT), is(buyerXbtAfter2));
+                assertThat(profile.fetchIndexedOrders().size(), is(1)); // the 11,600 bid is filled, the 11,500 bid keeps 343 lots
+            });
+
+            // money is conserved
+            final TotalCurrencyBalanceReportResult totalBal2 = container.totalBalanceReport();
+            assertTrue(totalBal2.isGlobalBalancesAllZero());
+            assertThat(totalBal2.getFees().get(CURRENECY_LTC), is(feesAfter2));
+            assertThat(totalBal2.getClientsBalancesSum().get(CURRENECY_LTC), is(ltcAmount - feesAfter2));
+            assertThat(totalBal2.getClientsBalancesSum().get(CURRENECY_XBT), is(btcAmount));
+        }
+    }
+
+    @Test
+    @Timeout(10)
     public void shouldProcessFees_BidGtcMaker_AskIocTakerPartial() throws Exception {
 
         try (final ExchangeTestContainer container = ExchangeTestContainer.create(getPerformanceConfiguration())) {

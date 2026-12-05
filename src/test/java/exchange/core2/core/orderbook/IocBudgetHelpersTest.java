@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The pieces of IOC_BUDGET on their own: {@link IOrderBook#lotsThatFit}, the overflow cases of the walk
+ * The pieces of IOC_BUDGET on their own: {@link IOrderBook#lotsThatFit}, the walk at sizes past a long
  * on both books, and {@link OrderBookEventsHelper#markLastTradeTakerNotCompleted}.
  */
 class IocBudgetHelpersTest {
@@ -46,56 +46,60 @@ class IocBudgetHelpersTest {
 
     @Test
     void everyLotFitsWhenTheMakerPriceIsWithinTheLimit() {
-        // BID 10 for 100 (average 10): a maker at 10 or below never raises the average above it
-        assertThat(IOrderBook.lotsThatFit(true, 100, 10, 0, 0, 10), is(Long.MAX_VALUE));
-        assertThat(IOrderBook.lotsThatFit(true, 100, 10, 0, 0, 9), is(Long.MAX_VALUE));
+        // BID 10 for 100 (average 10): a maker at 10 or below never raises the average above it, all of cap fits
+        assertThat(IOrderBook.lotsThatFit(true, 100, 10, 0, 0, 10, 10), is(10L));
+        assertThat(IOrderBook.lotsThatFit(true, 100, 10, 0, 0, 9, 7), is(7L));
         // ASK 10 for 400 (average 40): a maker at 40 or above never lowers the average below it
-        assertThat(IOrderBook.lotsThatFit(false, 400, 10, 0, 0, 40), is(Long.MAX_VALUE));
-        assertThat(IOrderBook.lotsThatFit(false, 400, 10, 0, 0, 41), is(Long.MAX_VALUE));
+        assertThat(IOrderBook.lotsThatFit(false, 400, 10, 0, 0, 40, 10), is(10L));
+        assertThat(IOrderBook.lotsThatFit(false, 400, 10, 0, 0, 41, 7), is(7L));
     }
 
     @Test
     void lotsThatFitPastTheLimitAreRoomDividedByCostPerLot() {
         // issue #183: BID 10 for 100, after 2 @ 10 the average is used up, nothing @ 40 fits
-        assertThat(IOrderBook.lotsThatFit(true, 100, 10, 20, 2, 40), is(0L));
+        assertThat(IOrderBook.lotsThatFit(true, 100, 10, 20, 2, 40, 8), is(0L));
         // BID 3 for 100 (average 33.33): after 2 @ 33 one more @ 34 fits (300 <= 300)
-        assertThat(IOrderBook.lotsThatFit(true, 100, 3, 66, 2, 34), is(1L));
+        assertThat(IOrderBook.lotsThatFit(true, 100, 3, 66, 2, 34, 1), is(1L));
         // BID 1000 for 11,530,000: after 600 @ 11,500, 18,000,000 / 70,000 = 257.14 -> 257 @ 11,600
-        assertThat(IOrderBook.lotsThatFit(true, 11_530_000, 1000, 6_900_000, 600, 11_600), is(257L));
+        assertThat(IOrderBook.lotsThatFit(true, 11_530_000, 1000, 6_900_000, 600, 11_600, 400), is(257L));
 
         // ASK mirror of the issue: ASK 10 for 400, after 2 @ 40 nothing @ 10 fits
-        assertThat(IOrderBook.lotsThatFit(false, 400, 10, 80, 2, 10), is(0L));
+        assertThat(IOrderBook.lotsThatFit(false, 400, 10, 80, 2, 10, 8), is(0L));
         // ASK 80 for 6,527,370: after 40 @ 81,593, 2,800 / 170 = 16.47 -> 16 @ 81,590
-        assertThat(IOrderBook.lotsThatFit(false, 6_527_370, 80, 3_263_720, 40, 81_590), is(16L));
+        assertThat(IOrderBook.lotsThatFit(false, 6_527_370, 80, 3_263_720, 40, 81_590, 40), is(16L));
     }
 
     @Test
-    void makerPriceTimesSizeOverflowIsWithinTheLimitForASell() {
-        // p * size does not fit a long, so it is above any price: every lot fits for a sell
-        assertThat(IOrderBook.lotsThatFit(false, 100, Long.MAX_VALUE / 2, 0, 0, 3), is(Long.MAX_VALUE));
-        // for a buy it is past the limit, and the walk stops as on any other overflow
-        assertThat(IOrderBook.lotsThatFit(true, 100, Long.MAX_VALUE / 2, 0, 0, 3), is(0L));
+    void makerPriceTimesSizePastALongIsComparedExactly() {
+        // p * size = 3 * (Long.MAX_VALUE / 2) does not fit a long: far above the limit of 100 / size per lot,
+        // so every lot fits for a sell and none for a buy
+        assertThat(IOrderBook.lotsThatFit(false, 100, Long.MAX_VALUE / 2, 0, 0, 3, 5), is(5L));
+        assertThat(IOrderBook.lotsThatFit(true, 100, Long.MAX_VALUE / 2, 0, 0, 3, 5), is(0L));
     }
 
     @Test
-    void roomOverflowStopsFilling() {
-        // BID 1e10 lots for 1e11 (average 10), after 5e9 @ 9: price * filled = 5e20 does not fit a long.
-        // Exact maths would allow 5e9 more @ 11 (total exactly 1e11); option C stops instead, never past the limit.
-        assertThat(IOrderBook.lotsThatFit(true, 100_000_000_000L, 10_000_000_000L, 45_000_000_000L, 5_000_000_000L, 11),
-                is(0L));
+    void productsPastALongAreComparedExactly() {
+        // BID 1e10 lots for 1e11 (average 10), after 5e9 @ 9: price * filled = 5e20, past even 2^64 (1.8e19).
+        // 5e9 more @ 11 bring the total to exactly 1e11, the average to exactly 10: they all fit
+        assertThat(IOrderBook.lotsThatFit(true, 100_000_000_000L, 10_000_000_000L, 45_000_000_000L, 5_000_000_000L, 11,
+                5_000_000_000L), is(5_000_000_000L));
+        // with a budget one lower the last of them breaks the average
+        assertThat(IOrderBook.lotsThatFit(true, 99_999_999_999L, 10_000_000_000L, 45_000_000_000L, 5_000_000_000L, 11,
+                5_000_000_000L), is(4_999_999_999L));
     }
 
     // ---------------------- the walk on both books ---------------------------
 
     @Test
-    void roomOverflowFillsOnlyTheLotsBeforeIt() {
+    void walkPastALongFillsTheExactLots() {
         for (IOrderBook book : bothBooks()) {
             place(book, ASK, 9, 5_000_000_000L);
             place(book, ASK, 11, 5_000_000_000L);
 
+            // as in productsPastALongAreComparedExactly: a budget one below 1e11 fills all but the last lot
             final OrderCommand cmd = OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(100L), TestConstants.uidOf(2),
-                    100_000_000_000L, 100_000_000_000L, 10_000_000_000L, BID);
-            assertFilledAndRejected(book, cmd, 5_000_000_000L);
+                    99_999_999_999L, 99_999_999_999L, 10_000_000_000L, BID);
+            assertFilledAndRejected(book, cmd, 9_999_999_999L);
         }
     }
 

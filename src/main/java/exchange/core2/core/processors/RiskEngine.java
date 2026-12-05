@@ -851,6 +851,8 @@ public final class RiskEngine implements WriteBytesMarshallable {
         } else {
 
             if (isBudgetOrder(cmd)) {
+                // the reject comes first in the chain: nothing after it means nothing traded, so release the whole budget;
+                // after a partial fill the trade handler returns the unspent budget, so here only the taker fee of the rejected lots
                 if (ev.nextEvent == null) {
                     taker.accounts.addAndGet(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidTakerFeeForBudget(ev.size, ev.price, cmd.orderTakerFee, spec));
                 } else {

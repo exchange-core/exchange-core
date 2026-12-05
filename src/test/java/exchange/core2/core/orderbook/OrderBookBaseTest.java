@@ -61,6 +61,9 @@ public abstract class OrderBookBaseTest {
 
     static final long MAX_PRICE = 400000L;
 
+    // lots per level in the large IOC_BUDGET tests, where the average check's products pass a long
+    static final long BIG_LEVEL = 5_000_000L;
+
     static final UUID UID_1 = TestConstants.uidOf(412);
     static final UUID UID_2 = TestConstants.uidOf(413);
 
@@ -777,36 +780,6 @@ public abstract class OrderBookBaseTest {
     // ---------------------- IOC BUDGET ORDERS ---------------------------
     // the average price stays within price / size (BID at most, ASK at least): fill as far as that allows, reject the rest
 
-    private static OrderCommand iocBudget(OrderAction action, long budget, long size) {
-        return OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(123L), UID_2, budget, budget, size, action);
-    }
-
-    /**
-     * Checks IOrderBook.fillableBudgetLots on the book, then places the order through newOrder
-     * (the Direct book uses its own walk) and checks that trades plus reject add up to the size.
-     */
-    private List<MatcherTradeEvent> processIocBudget(OrderCommand cmd, long expectedFilled) {
-        assertThat("fillableBudgetLots",
-                IOrderBook.fillableBudgetLots(orderBook, cmd, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE),
-                is(expectedFilled));
-
-        processAndValidate(cmd, SUCCESS);
-        final List<MatcherTradeEvent> events = cmd.extractEvents();
-
-        final long traded = events.stream().filter(e -> e.eventType == MatcherEventType.TRADE).mapToLong(e -> e.size).sum();
-        assertThat(traded, is(expectedFilled));
-        final long rejected = cmd.size - expectedFilled;
-        if (rejected > 0) {
-            // one reject at the head of the chain; as with IOC, no trade reports the taker as completed
-            checkEventRejection(events.getFirst(), rejected, cmd.price, cmd.reserveBidPrice);
-            assertTrue(events.stream().skip(1).noneMatch(e -> e.activeOrderCompleted));
-        } else {
-            // completely filled: the last trade completes the taker, as for FOK_BUDGET
-            assertTrue(events.getLast().activeOrderCompleted);
-        }
-        return events;
-    }
-
     @Test
     public void shouldFillIocBudgetBidCompletelyWithinBudget() {
         final long size = 175L;
@@ -934,6 +907,49 @@ public abstract class OrderBookBaseTest {
         assertThat(snapshot.bidSize, is(1));
         assertThat(snapshot.bidPrices[0], is(28L));
         assertThat(snapshot.bidVolumes[0], is(2L));
+    }
+
+    // Large orders: two levels of 5,000,000 lots around an average of 300,000 per lot, so the budget is about 3e12.
+    // At the second level the average check multiplies the budget by the lots filled so far: 3e12 * 5e6 = 1.5e19,
+    // past Long.MAX_VALUE (about 9.2e18). The fill must still be the exact one.
+    // Prices stay below MAX_PRICE so that clearOrderBook (run after each test) can still take what is left.
+
+    @Test
+    public void bigIocBudgetBidFillsCompletelyWhenTheWholeQuantityFitsTheAverage() {
+        clearOrderBook();
+        placeTwoBigLevels(ASK, 299_000L, 301_000L);
+
+        // the budget is exactly what both levels cost: the average lands on the limit, every lot fits
+        processIocBudget(iocBudget(BID, (299_000L + 301_000L) * BIG_LEVEL, 2 * BIG_LEVEL), 2 * BIG_LEVEL);
+    }
+
+    @Test
+    public void bigIocBudgetAskFillsCompletelyWhenTheWholeQuantityFitsTheAverage() {
+        clearOrderBook();
+        placeTwoBigLevels(BID, 301_000L, 299_000L);
+
+        // the expectation is exactly what both levels pay: the average lands on the limit, every lot fits
+        processIocBudget(iocBudget(ASK, (301_000L + 299_000L) * BIG_LEVEL, 2 * BIG_LEVEL), 2 * BIG_LEVEL);
+    }
+
+    @Test
+    public void bigIocBudgetBidStopsAtTheExactAverage() {
+        clearOrderBook();
+        placeTwoBigLevels(ASK, 299_000L, 301_000L);
+
+        // average at most 299,500: the first level leaves 500 spare per lot, 2.5e9 in all;
+        // each lot @ 301,000 uses 1,500 of it: 2.5e9 / 1,500 = 1,666,666.7 -> 1,666,666 more lots
+        processIocBudget(iocBudget(BID, 299_500L * 2 * BIG_LEVEL, 2 * BIG_LEVEL), BIG_LEVEL + 1_666_666L);
+    }
+
+    @Test
+    public void bigIocBudgetAskStopsAtTheExactAverage() {
+        clearOrderBook();
+        placeTwoBigLevels(BID, 301_000L, 299_000L);
+
+        // average at least 300,500: the first level leaves 500 spare per lot, 2.5e9 in all;
+        // each lot @ 299,000 uses 1,500 of it: 2.5e9 / 1,500 = 1,666,666.7 -> 1,666,666 more lots
+        processIocBudget(iocBudget(ASK, 300_500L * 2 * BIG_LEVEL, 2 * BIG_LEVEL), BIG_LEVEL + 1_666_666L);
     }
 
     @Test
@@ -1484,6 +1500,42 @@ public abstract class OrderBookBaseTest {
     }
 
     @Test
+    public void gttIocBudgetBidSkipsExpiredOrders() {
+        clearOrderBook();
+        processAndValidate(gtt(2001, UID_1, 30, 2, ASK, 1_000, 0), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2002), UID_1, 33, 0, 2, ASK), 0), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2003), UID_1, 40, 0, 2, ASK), 0), SUCCESS);
+
+        // BID 4 for 136 (average at most 34): the expired lots @ 30 do not count, 2 @ 33 leave 2 spare,
+        // a lot @ 40 is 6 over: 2 fill. Counting the expired lots would let 2 @ 40 through (average 36.5)
+        final List<MatcherTradeEvent> events = processIocBudget(at(iocBudget(BID, 136L, 4L), 2_000), 2L);
+
+        assertThat(events.size(), is(3));
+        checkEventExpire(events.get(1), 2001, UID_1, 30, 2);
+        checkEventTrade(events.get(2), 2002, 33, 2);
+        assertNull(orderById(2001));
+        assertEquals(2L, orderById(2003).getSize());
+    }
+
+    @Test
+    public void gttIocBudgetAskSkipsExpiredOrders() {
+        clearOrderBook();
+        processAndValidate(gtt(2001, UID_1, 44, 2, BID, 1_000, 0), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2002), UID_1, 41, 41, 2, BID), 0), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2003), UID_1, 34, 34, 2, BID), 0), SUCCESS);
+
+        // ASK 4 for 160 (average at least 40): the expired lots @ 44 do not count, 2 @ 41 leave 2 spare,
+        // a lot @ 34 is 6 under: 2 fill. Counting the expired lots would let 2 @ 34 through (average 37.5)
+        final List<MatcherTradeEvent> events = processIocBudget(at(iocBudget(ASK, 160L, 4L), 2_000), 2L);
+
+        assertThat(events.size(), is(3));
+        checkEventExpire(events.get(1), 2001, UID_1, 44, 2);
+        checkEventTrade(events.get(2), 2002, 41, 2);
+        assertNull(orderById(2001));
+        assertEquals(2L, orderById(2003).getSize());
+    }
+
+    @Test
     public void gttMoveOfExpiredOrderCancelsIt() {
         clearOrderBook();
         processAndValidate(gtt(2001, UID_1, 90, 10, BID, 1_000, 0), SUCCESS);
@@ -1702,6 +1754,43 @@ public abstract class OrderBookBaseTest {
         assertNotNull(fullyFillable.matcherEvent);
         assertEquals(MatcherEventType.TRADE, fullyFillable.matcherEvent.eventType);
         assertEquals(TestConstants.orderIdOf(3001L), fullyFillable.matcherEvent.getMatchedOrderId());
+    }
+
+    private static OrderCommand iocBudget(OrderAction action, long budget, long size) {
+        return OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(123L), UID_2, budget, budget, size, action);
+    }
+
+    /**
+     * Checks IOrderBook.fillableBudgetLots on the book, then places the order through newOrder
+     * (the Direct book uses its own walk) and checks that trades plus reject add up to the size.
+     */
+    private List<MatcherTradeEvent> processIocBudget(OrderCommand cmd, long expectedFilled) {
+        assertThat("fillableBudgetLots",
+                IOrderBook.fillableBudgetLots(orderBook, cmd, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE),
+                is(expectedFilled));
+
+        processAndValidate(cmd, SUCCESS);
+        final List<MatcherTradeEvent> events = cmd.extractEvents();
+
+        final long traded = events.stream().filter(e -> e.eventType == MatcherEventType.TRADE).mapToLong(e -> e.size).sum();
+        assertThat(traded, is(expectedFilled));
+        final long rejected = cmd.size - expectedFilled;
+        if (rejected > 0) {
+            // one reject at the head of the chain; as with IOC, no trade reports the taker as completed
+            checkEventRejection(events.getFirst(), rejected, cmd.price, cmd.reserveBidPrice);
+            assertTrue(events.stream().skip(1).noneMatch(e -> e.activeOrderCompleted));
+        } else {
+            // completely filled: the last trade completes the taker, as for FOK_BUDGET
+            assertTrue(events.getLast().activeOrderCompleted);
+        }
+        return events;
+    }
+
+    private void placeTwoBigLevels(OrderAction makerAction, long firstPrice, long secondPrice) {
+        final long reserve1 = makerAction == BID ? firstPrice : 0L;
+        final long reserve2 = makerAction == BID ? secondPrice : 0L;
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(6001L), UID_1, firstPrice, reserve1, BIG_LEVEL, makerAction), SUCCESS);
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(6002L), UID_1, secondPrice, reserve2, BIG_LEVEL, makerAction), SUCCESS);
     }
 
 }

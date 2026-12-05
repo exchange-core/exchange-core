@@ -336,7 +336,7 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
     /**
      * IOC_BUDGET: how many lots fill in execution order while the average price stays within price / size
      * (BID at most, ASK at least).
-     * Stops at the first own order under CANCEL_NEWEST, as matching would.
+     * Stops at the first own order under CANCEL_NEWEST, as matching would. Expired orders do not count: matching removes them.
      */
     static long fillableBudgetLots(IOrderBook book, OrderCommand cmd,
                                    OrdersProcessingConfiguration.SelfTradeProtectionMode stpMode) {
@@ -349,61 +349,79 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
                 (buy ? book.askOrdersStream(true) : book.bidOrdersStream(true)).iterator();
         long filled = 0;
         long total = 0;
-        try {
-            while (makers.hasNext()) {
-                final IOrder maker = makers.next();
-                if (stpMode == OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST
-                        && maker.getUidHi() == cmd.uidHi && maker.getUidLo() == cmd.uidLo) {
-                    return filled;
-                }
-
-                final long makerPrice = maker.getPrice();
-                final long available = maker.getSize() - maker.getFilled();
-                final long taken = Math.min(Math.min(available, cmd.size - filled),
-                        lotsThatFit(buy, cmd.price, cmd.size, total, filled, makerPrice));
-                total = Math.addExact(total, Math.multiplyExact(taken, makerPrice));
-                filled += taken;
-
-                if (taken < available) {
-                    // lots left at this maker: the order is full or the next lot breaks the average
-                    return filled;
-                }
+        while (makers.hasNext()) {
+            final IOrder maker = makers.next();
+            if (IOrder.isExpired(maker.getExpireAt(), cmd.timestamp)) {
+                // matching will remove it
+                continue;
             }
-        } catch (ArithmeticException overflow) {
-            // the total does not fit a long (only possible for a sell): stop filling, as FOK_BUDGET rejects
+            if (stpMode == OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST
+                    && maker.getUidHi() == cmd.uidHi && maker.getUidLo() == cmd.uidLo) {
+                return filled;
+            }
+
+            final long makerPrice = maker.getPrice();
+            final long available = maker.getSize() - maker.getFilled();
+            final long taken = lotsThatFit(buy, cmd.price, cmd.size, total, filled, makerPrice,
+                    Math.min(available, cmd.size - filled));
+            total += taken * makerPrice; // lotsThatFit checked that this fits a long
+            filled += taken;
+
+            if (taken < available) {
+                // lots left at this maker: the order is full or the next lot breaks the average
+                return filled;
+            }
         }
         return filled;
     }
 
     /**
-     * How many more lots at {@code p} keep the average within price / size (BID at most, ASK at least),
-     * after {@code filled} lots for {@code total}: k from #183, or Long.MAX_VALUE when {@code p} itself is
-     * within the limit. Compares exact products; where one does not fit a long it returns 0, so the order
-     * stops filling early but never past the limit.
+     * IOC_BUDGET: the most lots at {@code p}, up to {@code cap}, that keep the average within price / size
+     * (BID at most, ASK at least) after {@code filled} lots for {@code total}.
+     * As k grows the answer only goes from "fits" to "does not fit" (each lot past the limit pulls the average
+     * further away), so it checks {@code cap} first and otherwise searches for the last k that fits.
      */
-    static long lotsThatFit(boolean buy, long price, long size, long total, long filled, long p) {
-        final long pTimesSize;
-        try {
-            pTimesSize = Math.multiplyExact(p, size);
-        } catch (ArithmeticException overflow) {
-            // p * size is above any long, so above price: within the limit for a sell (every lot fits);
-            // past it for a buy, where we stop as on any other overflow
-            return buy ? 0 : Long.MAX_VALUE;
+    static long lotsThatFit(boolean buy, long price, long size, long total, long filled, long p, long cap) {
+        if (fitsAverage(buy, price, size, total, filled, p, cap)) {
+            return cap;
         }
+        long fits = 0; // no more lots: the lots so far are within the limit
+        long doesNotFit = cap;
+        while (doesNotFit - fits > 1) {
+            final long k = fits + (doesNotFit - fits) / 2;
+            if (fitsAverage(buy, price, size, total, filled, p, k)) {
+                fits = k;
+            } else {
+                doesNotFit = k;
+            }
+        }
+        return fits;
+    }
 
-        if (buy ? pTimesSize <= price : pTimesSize >= price) {
-            return Long.MAX_VALUE; // p itself is within the limit: every lot fits
+    /**
+     * Whether {@code k} more lots at {@code p} keep the average within the limit:
+     * (total + k * p) * size <= price * (filled + k) for a BID, >= for an ASK, compared as exact 128-bit products.
+     * When total + k * p does not fit a long the lots do not fit: an amount that large cannot be settled.
+     */
+    private static boolean fitsAverage(boolean buy, long price, long size, long total, long filled, long p, long k) {
+        final long cost = k * p;
+        if (Math.multiplyHigh(k, p) != 0 || cost < 0) {
+            return false; // k * p does not fit a long
         }
+        final long spent = total + cost;
+        if (spent < 0) {
+            return false; // the sum of two non-negative longs wrapped around
+        }
+        final int cmp = compareProducts(spent, size, price, filled + k);
+        return buy ? cmp <= 0 : cmp >= 0;
+    }
 
-        try {
-            // BID: k = (price * filled - total * size) / (p * size - price)
-            // ASK: k = (total * size - price * filled) / (price - p * size)
-            return buy
-                    ? Math.subtractExact(Math.multiplyExact(price, filled), Math.multiplyExact(total, size)) / (pTimesSize - price)
-                    : Math.subtractExact(Math.multiplyExact(total, size), Math.multiplyExact(price, filled)) / (price - pTimesSize);
-        } catch (ArithmeticException overflow) {
-            return 0;
-        }
+    /**
+     * Compares a * b with c * d exactly, for non-negative longs: the 128-bit products as high and low 64 bits.
+     */
+    private static int compareProducts(long a, long b, long c, long d) {
+        final int high = Long.compare(Math.multiplyHigh(a, b), Math.multiplyHigh(c, d));
+        return high != 0 ? high : Long.compareUnsigned(a * b, c * d);
     }
 
     @FunctionalInterface
