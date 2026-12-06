@@ -35,12 +35,15 @@ public final class ApiPlaceOrder extends ApiCommand {
     // Non-negative overrides are per lot. A value of -1 uses the symbol fee.
     public final long orderTakerFee;
     public final long orderMakerFee;
+    // GTC only: the order expires at this exchange time, nanoseconds since the Unix epoch; 0 - never
+    public final long expireAt;
 
     @Override
     public String toString() {
         return "[ADD o" + orderId + " s" + symbol + " u" + uid + " " + (action == OrderAction.ASK ? 'A' : 'B')
                 + ":" + (orderType == OrderType.IOC ? "IOC" : "GTC")
-                + ":" + price + ":" + size + ":orderTakerFee:" + orderTakerFee + ":orderMakerFee:" + orderMakerFee + "]";
+                + ":" + price + ":" + size + ":orderTakerFee:" + orderTakerFee + ":orderMakerFee:" + orderMakerFee
+                + (expireAt != 0L ? ":expireAt:" + expireAt : "") + "]";
         //(reservePrice != 0 ? ("(R" + reservePrice + ")") : "") +
     }
 
@@ -56,6 +59,22 @@ public final class ApiPlaceOrder extends ApiCommand {
             long reservePrice,
             long orderTakerFee,
             long orderMakerFee) {
+        this(price, size, orderId, action, orderType, uid, symbol, userCookie, reservePrice, orderTakerFee, orderMakerFee, 0L);
+    }
+
+    public ApiPlaceOrder(
+            long price,
+            long size,
+            UUID orderId,
+            OrderAction action,
+            OrderType orderType,
+            UUID uid,
+            int symbol,
+            int userCookie,
+            long reservePrice,
+            long orderTakerFee,
+            long orderMakerFee,
+            long expireAt) {
         this.price = price;
         this.size = size;
         this.orderId = orderId;
@@ -67,6 +86,7 @@ public final class ApiPlaceOrder extends ApiCommand {
         this.reservePrice = reservePrice;
         this.orderTakerFee = orderTakerFee;
         this.orderMakerFee = orderMakerFee;
+        this.expireAt = expireAt;
     }
 
     public static ApiPlaceOrderBuilder builder() {
@@ -89,6 +109,7 @@ public final class ApiPlaceOrder extends ApiCommand {
                 && this.reservePrice == other.reservePrice
                 && this.orderTakerFee == other.orderTakerFee
                 && this.orderMakerFee == other.orderMakerFee
+                && this.expireAt == other.expireAt
                 && Objects.equals(this.action, other.action)
                 && Objects.equals(this.orderType, other.orderType);
     }
@@ -110,6 +131,7 @@ public final class ApiPlaceOrder extends ApiCommand {
         result = result * prime + Long.hashCode(this.reservePrice);
         result = result * prime + Long.hashCode(this.orderTakerFee);
         result = result * prime + Long.hashCode(this.orderMakerFee);
+        result = result * prime + Long.hashCode(this.expireAt);
         var action = this.action;
         result = result * prime + (action == null ? 43 : action.hashCode());
         var orderType = this.orderType;
@@ -129,6 +151,7 @@ public final class ApiPlaceOrder extends ApiCommand {
         private long reservePrice;
         private long orderTakerFee = -1;
         private long orderMakerFee = -1;
+        private long expireAt;
 
         ApiPlaceOrderBuilder() {
         }
@@ -188,6 +211,11 @@ public final class ApiPlaceOrder extends ApiCommand {
             return this;
         }
 
+        public ApiPlaceOrderBuilder expireAt(long expireAt) {
+            this.expireAt = expireAt;
+            return this;
+        }
+
         public ApiPlaceOrder build() {
             return new ApiPlaceOrder(
                     this.price,
@@ -200,7 +228,8 @@ public final class ApiPlaceOrder extends ApiCommand {
                     this.userCookie,
                     this.reservePrice,
                     this.orderTakerFee,
-                    this.orderMakerFee);
+                    this.orderMakerFee,
+                    this.expireAt);
         }
 
         @Override
@@ -215,7 +244,8 @@ public final class ApiPlaceOrder extends ApiCommand {
                     + ", userCookie=" + this.userCookie
                     + ", reservePrice=" + this.reservePrice
                     + ", orderTakerFee=" + this.orderTakerFee
-                    + ", orderMakerFee=" + this.orderMakerFee + ")";
+                    + ", orderMakerFee=" + this.orderMakerFee
+                    + ", expireAt=" + this.expireAt + ")";
         }
     }
 }

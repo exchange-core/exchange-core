@@ -28,7 +28,7 @@ import java.util.UUID;
 
 public final class MatcherTradeEvent {
 
-    public MatcherEventType eventType; // TRADE, REDUCE, REJECT (rare) or BINARY_EVENT (reports data)
+    public MatcherEventType eventType; // TRADE, REDUCE, REJECT (rare), EXPIRE or BINARY_EVENT (reports data)
 
     public int section;
 
@@ -38,7 +38,7 @@ public final class MatcherTradeEvent {
     // it is true for REDUCE event if reduce was triggered by COMMAND
     public boolean activeOrderCompleted;
 
-    // maker (for TRADE event type only)
+    // maker (for TRADE and EXPIRE event types only)
     // matched order UUID halves
     public long matchedOrderIdHi;
     public long matchedOrderIdLo;
@@ -53,6 +53,7 @@ public final class MatcherTradeEvent {
     // TRADE - trade size
     // REDUCE - effective reduce size of REDUCE command, or not filled size for CANCEL command
     // REJECT - unmatched size of rejected order
+    // EXPIRE - unmatched size of the expired maker order
     public long size;
 
     //public long timestamp; // same as activeOrder related event timestamp
@@ -60,7 +61,7 @@ public final class MatcherTradeEvent {
     // frozen price from BID order owner (depends on activeOrderAction)
     public long bidderHoldPrice;
 
-    // fee overrides of the maker order (for TRADE event type only), null for symbol fees;
+    // fee overrides of the maker order (for TRADE and EXPIRE event types only), null for symbol fees;
     // a reference instead of two longs keeps the event smaller
     public OrderFees matchedOrderFees;
 

@@ -30,6 +30,8 @@ public enum CommandResultCode {
     INVALID_SYMBOL(-1201),
     INVALID_PRICE_STEP(-1202),
     UNSUPPORTED_SYMBOL_TYPE(-1203),
+    // expireAt is set for an order type other than GTC, or is not later than the exchange time of the command
+    INVALID_EXPIRE_TIME(-1204),
 
     RISK_NSF(-2001),
     RISK_INVALID_RESERVE_BID_PRICE(-2002),
@@ -46,6 +48,8 @@ public enum CommandResultCode {
     // MATCHING_MOVE_REJECTED_DIFFERENT_PRICE(-3040),
     MATCHING_MOVE_FAILED_PRICE_OVER_RISK_LIMIT(-3041),
     MATCHING_REDUCE_FAILED_WRONG_SIZE(-3051),
+    // the order to move had expired: it is cancelled instead
+    MATCHING_ORDER_EXPIRED(-3060),
 
     USER_MGMT_USER_ALREADY_EXISTS(-4001),
 

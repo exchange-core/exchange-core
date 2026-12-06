@@ -57,10 +57,15 @@ public final class Order implements WriteBytesMarshallable, IOrder {
 
     public long timestamp;
 
+    // exchange time when the order expires (nanoseconds since the Unix epoch), 0 - never
+    public long expireAt;
+
 //    public int userCookie;
 
     // The existing action is 0 or 1. Default-fee orders retain the original format.
     public static final int FEE_OVERRIDES_FLAG = 2;
+    // Orders without expiration retain the original format.
+    public static final int EXPIRE_AT_FLAG = 4;
 
     public Order(UUID orderId, long price, long size, long filled, long reserveBidPrice,
                  OrderAction action, UUID uid, long timestamp) {
@@ -78,12 +83,13 @@ public final class Order implements WriteBytesMarshallable, IOrder {
         this.filled = bytes.readLong(); // filled
         this.reserveBidPrice = bytes.readLong(); // price2
         final byte actionAndFlags = bytes.readByte();
-        this.action = OrderAction.of((byte) (actionAndFlags & ~FEE_OVERRIDES_FLAG));
+        this.action = OrderAction.of((byte) (actionAndFlags & ~(FEE_OVERRIDES_FLAG | EXPIRE_AT_FLAG)));
         this.uidHi = bytes.readLong(); // uid
         this.uidLo = bytes.readLong();
         final boolean hasFees = (actionAndFlags & FEE_OVERRIDES_FLAG) != 0;
         this.orderTakerFee = hasFees ? bytes.readLong() : -1;
         this.orderMakerFee = hasFees ? bytes.readLong() : -1;
+        this.expireAt = (actionAndFlags & EXPIRE_AT_FLAG) != 0 ? bytes.readLong() : 0L;
         this.timestamp = bytes.readLong(); // timestamp
 //        this.userCookie = bytes.readInt();  // userCookie
 
@@ -96,18 +102,24 @@ public final class Order implements WriteBytesMarshallable, IOrder {
 
     public static void writeOrder(IOrder order, BytesOut bytes) {
         final boolean hasFees = order.getOrderTakerFee() != -1 || order.getOrderMakerFee() != -1;
+        final long expireAt = order.getExpireAt();
         bytes.writeLong(order.getOrderIdHi());
         bytes.writeLong(order.getOrderIdLo());
         bytes.writeLong(order.getPrice());
         bytes.writeLong(order.getSize());
         bytes.writeLong(order.getFilled());
         bytes.writeLong(order.getReserveBidPrice());
-        bytes.writeByte((byte) (order.getAction().getCode() | (hasFees ? FEE_OVERRIDES_FLAG : 0)));
+        bytes.writeByte((byte) (order.getAction().getCode()
+                | (hasFees ? FEE_OVERRIDES_FLAG : 0)
+                | (expireAt != 0L ? EXPIRE_AT_FLAG : 0)));
         bytes.writeLong(order.getUidHi());
         bytes.writeLong(order.getUidLo());
         if (hasFees) {
             bytes.writeLong(order.getOrderTakerFee());
             bytes.writeLong(order.getOrderMakerFee());
+        }
+        if (expireAt != 0L) {
+            bytes.writeLong(expireAt);
         }
         bytes.writeLong(order.getTimestamp());
     }
@@ -129,9 +141,10 @@ public final class Order implements WriteBytesMarshallable, IOrder {
     public static int hashOrder(IOrder order) {
         final int base = Objects.hash(order.getOrderIdHi(), order.getOrderIdLo(), order.getAction(), order.getPrice(),
                 order.getSize(), order.getReserveBidPrice(), order.getFilled(), order.getUidHi(), order.getUidLo());
-        return order.getOrderTakerFee() == -1 && order.getOrderMakerFee() == -1
+        final int withFees = order.getOrderTakerFee() == -1 && order.getOrderMakerFee() == -1
                 ? base
                 : Objects.hash(base, order.getOrderTakerFee(), order.getOrderMakerFee());
+        return order.getExpireAt() == 0L ? withFees : Objects.hash(withFees, order.getExpireAt());
     }
 
     /**
@@ -156,7 +169,8 @@ public final class Order implements WriteBytesMarshallable, IOrder {
                 && uidHi == other.uidHi
                 && uidLo == other.uidLo
                 && orderTakerFee == other.orderTakerFee
-                && orderMakerFee == other.orderMakerFee;
+                && orderMakerFee == other.orderMakerFee
+                && expireAt == other.expireAt;
     }
 
     @Override
@@ -252,6 +266,11 @@ public final class Order implements WriteBytesMarshallable, IOrder {
         return this.timestamp;
     }
 
+    @Override
+    public long getExpireAt() {
+        return this.expireAt;
+    }
+
     public static class OrderBuilder {
         private long orderIdHi;
         private long orderIdLo;
@@ -265,6 +284,7 @@ public final class Order implements WriteBytesMarshallable, IOrder {
         private long orderTakerFee;
         private long orderMakerFee;
         private long timestamp;
+        private long expireAt;
 
         OrderBuilder() {
         }
@@ -333,8 +353,13 @@ public final class Order implements WriteBytesMarshallable, IOrder {
             return this;
         }
 
+        public OrderBuilder expireAt(long expireAt) {
+            this.expireAt = expireAt;
+            return this;
+        }
+
         public Order build() {
-            return new Order(
+            final Order order = new Order(
                     this.orderIdHi,
                     this.orderIdLo,
                     this.price,
@@ -347,6 +372,8 @@ public final class Order implements WriteBytesMarshallable, IOrder {
                     this.orderTakerFee,
                     this.orderMakerFee,
                     this.timestamp);
+            order.expireAt = this.expireAt;
+            return order;
         }
 
         @Override
@@ -360,7 +387,8 @@ public final class Order implements WriteBytesMarshallable, IOrder {
                     + ", uid=" + new UUID(this.uidHi, this.uidLo)
                     + ", orderTakerFee=" + this.orderTakerFee
                     + ", orderMakerFee=" + this.orderMakerFee
-                    + ", timestamp=" + this.timestamp + ")";
+                    + ", timestamp=" + this.timestamp
+                    + ", expireAt=" + this.expireAt + ")";
         }
     }
 }

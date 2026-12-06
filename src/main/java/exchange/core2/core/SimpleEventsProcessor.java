@@ -56,6 +56,18 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
             return;
         }
 
+        if (firstEvent.eventType == MatcherEventType.REDUCE && cmd.resultCode == CommandResultCode.MATCHING_ORDER_EXPIRED) {
+            // a move found its order expired and cancelled it
+            eventsHandler.expireEvent(new IEventsHandler.ExpireEvent(
+                    cmd.symbol,
+                    firstEvent.size,
+                    firstEvent.price,
+                    cmd.getOrderId(),
+                    cmd.getUid(),
+                    cmd.timestamp));
+            return;
+        }
+
         if (firstEvent.eventType == MatcherEventType.REDUCE) {
 
             final IEventsHandler.ReduceEvent evt = new IEventsHandler.ReduceEvent(
@@ -86,6 +98,7 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
         final List<IEventsHandler.Trade> trades = new ArrayList<>();
 
         final MutableReference<IEventsHandler.RejectEvent> rejectEvent = new MutableReference<>(null);
+        final List<IEventsHandler.ExpireEvent> expireEvents = new ArrayList<>(0);
 
         cmd.processMatcherEvents(evt -> {
 
@@ -106,6 +119,16 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
                 if (evt.activeOrderCompleted) {
                     takerOrderCompleted.value = true;
                 }
+
+            } else if (evt.eventType == MatcherEventType.EXPIRE) {
+
+                expireEvents.add(new IEventsHandler.ExpireEvent(
+                        cmd.symbol,
+                        evt.size,
+                        evt.price,
+                        evt.getMatchedOrderId(),
+                        evt.getMatchedOrderUid(),
+                        cmd.timestamp));
 
             } else if (evt.eventType == MatcherEventType.REJECT) {
 
@@ -135,6 +158,10 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
             eventsHandler.tradeEvent(evt);
         }
 
+        for (final IEventsHandler.ExpireEvent expireEvent : expireEvents) {
+            eventsHandler.expireEvent(expireEvent);
+        }
+
         if (rejectEvent.ref != null) {
             eventsHandler.rejectEvent(rejectEvent.ref);
         }
@@ -162,7 +189,8 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
         final ApiCommand apiCommand = switch (cmd.command) {
             case PLACE_ORDER -> new ApiPlaceOrder(
                     cmd.price, cmd.size, cmd.getOrderId(), cmd.action, cmd.orderType,
-                    cmd.getUid(), cmd.symbol, cmd.userCookie, cmd.reserveBidPrice, cmd.orderTakerFee, cmd.orderMakerFee);
+                    cmd.getUid(), cmd.symbol, cmd.userCookie, cmd.reserveBidPrice, cmd.orderTakerFee, cmd.orderMakerFee,
+                    cmd.expireAt);
             case MOVE_ORDER -> new ApiMoveOrder(cmd.getOrderId(), cmd.price, cmd.getUid(), cmd.symbol);
             case CANCEL_ORDER -> new ApiCancelOrder(cmd.getOrderId(), cmd.getUid(), cmd.symbol);
             case REDUCE_ORDER -> new ApiReduceOrder(cmd.getOrderId(), cmd.getUid(), cmd.symbol, cmd.size);

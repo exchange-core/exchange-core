@@ -93,7 +93,6 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
     private static final Logger log = LoggerFactory.getLogger(RevelatorExchangePipeline.class);
 
-    private static final long CORRELATION_MASK = 0x00FF_FFFF_FFFF_FFFFL;
     private static final long MAX_SHUTDOWN_TIMEOUT_NS = Duration.ofDays(365).toNanos();
 
     // How many commands a stage handles before it lets the next one have them; with no input it does so at once.
@@ -384,9 +383,9 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 OrderCommandFrame.resetCommand(stagingCmd);
                 translator.accept(stagingCmd, seq);
                 writing = true;
-                revelator.publish(appendFrame(stagingCmd, seq, commandGrouper.nowNs(), commandClock.read()));
+                revelator.publish(appendFrame(stagingCmd, commandGrouper.nowNs(), commandClock.read()));
                 if (deferredCommands != null) {
-                    publishDeferred(seq + 1);
+                    publishDeferred();
                 }
             } catch (final Throwable ex) {
                 cancelPublication(seq, seq + 1, writing, ex);
@@ -428,11 +427,11 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     OrderCommandFrame.resetCommand(stagingCmd);
                     translator.translate(stagingCmd, seq, i);
                     writing = true;
-                    lastEnd = appendFrame(stagingCmd, seq, nowNs, clockNs);
+                    lastEnd = appendFrame(stagingCmd, nowNs, clockNs);
                 }
                 revelator.publish(lastEnd);
                 if (deferredCommands != null) {
-                    publishDeferred(endSeq);
+                    publishDeferred();
                 }
             } catch (final Throwable ex) {
                 cancelPublication(lowSeq, endSeq, writing, ex);
@@ -443,12 +442,13 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
     }
 
-    private long appendFrame(final OrderCommand cmd, final long seq, final long nowNs, final long clockNs) {
+    private long appendFrame(final OrderCommand cmd, final long nowNs, final long clockNs) {
         commandGrouper.group(cmd, nowNs);
         // after group(): a GROUPING_CONTROL command applies to itself, as in GroupingProcessor
         commandClock.stamp(cmd, clockNs, commandGrouper.isGroupingEnabled());
+        // the header carries the time and the events group (Revelator checks that it fits into 56 bits)
         final long payload = revelator.claimSingleMessage(
-                OrderCommandFrame.PAYLOAD_LONGS, cmd.timestamp, seq & CORRELATION_MASK, OrderCommandFrame.MSG_TYPE);
+                OrderCommandFrame.PAYLOAD_LONGS, cmd.timestamp, cmd.eventsGroup, OrderCommandFrame.MSG_TYPE);
         OrderCommandFrame.encode(revelator, payload, cmd);
         return payload + OrderCommandFrame.PAYLOAD_LONGS;
     }
@@ -482,11 +482,11 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
     }
 
-    private void publishDeferred(long seq) {
+    private void publishDeferred() {
         final long nowNs = commandGrouper.nowNs();
         final long clockNs = commandClock.read();
         for (final OrderCommand cmd : deferredCommands) {
-            revelator.publish(appendFrame(cmd, seq++, nowNs, clockNs));
+            revelator.publish(appendFrame(cmd, nowNs, clockNs));
         }
         deferredCommands = null;
     }
@@ -672,7 +672,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             if (pending) {
                 write(nextOrdinal - 1, false);
             }
-            OrderCommandFrame.decodeInto(buffer, index, timestamp, cmd);
+            OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, cmd);
             nextOrdinal = frameOrdinal + 1;
             pending = true;
         }
@@ -758,7 +758,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                                        final long correlationId,
                                        final byte msgType,
                                        final long frameOrdinal) {
-            final long eventsGroup = OrderCommandFrame.readEventsGroup(buffer, index);
+            final long eventsGroup = correlationId;
             if (eventsGroup != currentGroup) {
                 currentGroup = eventsGroup;
                 return true;
@@ -786,13 +786,13 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                             OrderCommandFrame.readUidLo(buffer, index))) {
                         return false;
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r1Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r1Cmd);
                     final boolean forced = riskEngine.preProcessCommand(frameOrdinal, r1Cmd);
                     r1Result.set(frameOrdinal, r1Cmd.resultCode);
                     return forced;
                 }
                 case BINARY_DATA_COMMAND -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r1Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r1Cmd);
                     final boolean forced = riskEngine.preProcessCommand(frameOrdinal, r1Cmd);
                     if (r1Cmd.symbol == -1) {
                         r1Result.set(frameOrdinal, r1Cmd.resultCode);
@@ -800,7 +800,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     return forced;
                 }
                 case BINARY_DATA_QUERY -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r1Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r1Cmd);
                     final boolean forced = riskEngine.preProcessCommand(frameOrdinal, r1Cmd);
                     if (r1Cmd.symbol == -1) {
                         r1BinaryEvents.set(frameOrdinal, r1Cmd.matcherEvent);
@@ -808,13 +808,13 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     return forced;
                 }
                 case PERSIST_STATE_RISK -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r1Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r1Cmd);
                     final boolean forced = riskEngine.preProcessCommand(frameOrdinal, r1Cmd);
                     r1Result.set(frameOrdinal, r1Cmd.resultCode);
                     return forced;
                 }
                 case PERSIST_STATE_MATCHING, RESET -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r1Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r1Cmd);
                     final boolean forced = riskEngine.preProcessCommand(frameOrdinal, r1Cmd);
                     if (shardId == 0) {
                         r1Result.set(frameOrdinal, r1Cmd.resultCode);
@@ -822,7 +822,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     return forced;
                 }
                 default -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r1Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r1Cmd);
                     return riskEngine.preProcessCommand(frameOrdinal, r1Cmd);
                 }
             }
@@ -846,7 +846,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     if (ev == null && md == null) {
                         return;
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r2Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
                     r2Cmd.matcherEvent = ev;
                     r2Cmd.marketData = md;
                     riskEngine.handlerRiskRelease(frameOrdinal, r2Cmd);
@@ -858,7 +858,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     if (ev == null && md == null) {
                         return;
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r2Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
                     r2Cmd.matcherEvent = ev;
                     r2Cmd.marketData = md;
                     final int actionCode = meAction[m].get(frameOrdinal);
@@ -874,7 +874,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     if (res != CommandResultCode.SUCCESS) {
                         return;
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, r2Cmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
                     r2Cmd.resultCode = res;
                     r2Cmd.price = mePrice[m].get(frameOrdinal);
                     r2Cmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
@@ -882,7 +882,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 }
                 case BINARY_DATA_COMMAND -> {
                     if (OrderCommandFrame.readSymbol(buffer, index) == -1) {
-                        OrderCommandFrame.decodeInto(buffer, index, timestamp, r2Cmd);
+                        OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
                         r2Cmd.resultCode = mergeMeBinaryCommandResult(meResultCodes, frameOrdinal);
                         riskEngine.handlerRiskRelease(frameOrdinal, r2Cmd);
                     }
@@ -955,7 +955,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) != shardId) {
                         return;
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, meCmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
                     final int r1Shard = r1Mask == 0L ? 0 : RiskEngine.uidShard(meCmd.uidHi, meCmd.uidLo, r1Mask);
                     meCmd.resultCode = r1ResultCodes[r1Shard].get(frameOrdinal);
                     mer.processOrder(frameOrdinal, meCmd);
@@ -967,7 +967,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) != shardId) {
                         return;
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, meCmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
                     mer.processOrder(frameOrdinal, meCmd);
                     meResult.set(frameOrdinal, meCmd.resultCode);
                     meEv.set(frameOrdinal, meCmd.matcherEvent);
@@ -981,7 +981,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) != shardId) {
                         return;
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, meCmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
                     mer.processOrder(frameOrdinal, meCmd);
                     meResult.set(frameOrdinal, meCmd.resultCode);
                     meMd.set(frameOrdinal, meCmd.marketData);
@@ -989,7 +989,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     meResBid.set(frameOrdinal, meCmd.reserveBidPrice);
                 }
                 case BINARY_DATA_COMMAND -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, meCmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
                     if (meCmd.symbol == -1) {
                         meCmd.resultCode = mergeR1BinaryCommandResult(r1ResultCodes, frameOrdinal);
                     }
@@ -997,7 +997,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     meResult.set(frameOrdinal, meCmd.resultCode);
                 }
                 case BINARY_DATA_QUERY -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, meCmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
                     mer.processOrder(frameOrdinal, meCmd);
                     if (shardId == 0) {
                         meResult.set(frameOrdinal, meCmd.resultCode);
@@ -1007,12 +1007,12 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     }
                 }
                 case PERSIST_STATE_MATCHING -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, meCmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
                     mer.processOrder(frameOrdinal, meCmd);
                     meResult.set(frameOrdinal, meCmd.resultCode);
                 }
                 case RESET -> {
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, meCmd);
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
                     mer.processOrder(frameOrdinal, meCmd);
                     if (shardId == 0) {
                         meResult.set(frameOrdinal, meCmd.resultCode);
@@ -1085,7 +1085,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                                   final long correlationId,
                                   final byte msgType,
                                   final long frameOrdinal) {
-            OrderCommandFrame.decodeInto(buffer, index, timestamp, eCmd);
+            OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, eCmd);
             switch (eCmd.command) {
                 case PLACE_ORDER -> {
                     final int m = eCmd.symbol & meMask;

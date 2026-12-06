@@ -49,6 +49,24 @@ public interface IOrder extends StateHash {
 
     long getTimestamp();
 
+    /**
+     * @return exchange time (nanoseconds since the Unix epoch) when a GTC order expires, 0 - never
+     */
+    default long getExpireAt() {
+        return 0L;
+    }
+
+    /**
+     * An order with {@code expireAt} is valid while the exchange time is earlier than it.
+     *
+     * @param expireAt expiration time, 0 - never
+     * @param nowNs    exchange time of the command
+     * @return true if the order has expired
+     */
+    static boolean isExpired(final long expireAt, final long nowNs) {
+        return expireAt != 0L && expireAt <= nowNs;
+    }
+
     long getReserveBidPrice();
 
     default long getOrderTakerFee() {

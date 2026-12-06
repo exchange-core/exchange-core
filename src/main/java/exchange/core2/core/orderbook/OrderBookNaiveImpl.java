@@ -168,6 +168,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
                 cmd.orderTakerFee,
                 cmd.orderMakerFee,
                 cmd.timestamp);
+        orderRecord.expireAt = cmd.expireAt;
 
         // one probe checks for a duplicate and inserts
         if (idMap.putIfAbsent(cmd.orderIdHi, cmd.orderIdLo, orderRecord) != null) {
@@ -251,7 +252,8 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
             final long sizeLeft = orderSize - filled;
 
-            final OrdersBucketNaive.MatcherResult bucketMatchings = bucket.match(sizeLeft, activeOrder, eventsHelper, cfgSelfTradeProtectionMode);
+            final OrdersBucketNaive.MatcherResult bucketMatchings =
+                    bucket.match(sizeLeft, activeOrder, eventsHelper, cfgSelfTradeProtectionMode, triggerCmd.timestamp);
 
             bucketMatchings.ordersToRemove.forEach(idMap::remove);
 
@@ -416,6 +418,17 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
         // fill action fields (for events handling)
         cmd.copySettlementFields(order);
+
+        if (IOrder.isExpired(order.expireAt, cmd.timestamp)) {
+            // an expired order can not trade again: cancel it
+            idMap.remove(orderIdHi, orderIdLo);
+            bucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
+            if (bucket.getNumOrders() == 0) {
+                buckets.remove(price);
+            }
+            cmd.matcherEvent = eventsHelper.sendReduceEvent(order, order.getSize() - order.getFilled(), true);
+            return CommandResultCode.MATCHING_ORDER_EXPIRED;
+        }
 
         final CommandResultCode priceCheck = IOrderBook.validateMovePrice(symbolSpec, order, cmd.price);
         if (priceCheck != CommandResultCode.SUCCESS) {

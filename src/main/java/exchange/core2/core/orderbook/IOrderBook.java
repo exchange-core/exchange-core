@@ -276,6 +276,10 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
         try {
             while (makers.hasNext()) {
                 final IOrder maker = makers.next();
+                if (IOrder.isExpired(maker.getExpireAt(), cmd.timestamp)) {
+                    // matching will remove it
+                    continue;
+                }
                 if (stpMode == OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST
                         && maker.getUidHi() == cmd.uidHi && maker.getUidLo() == cmd.uidLo) {
                     return false;
@@ -309,6 +313,11 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
 
             if (buy ? maker.getPrice() > cmd.price : maker.getPrice() < cmd.price) {
                 return false;
+            }
+
+            if (IOrder.isExpired(maker.getExpireAt(), cmd.timestamp)) {
+                // matching will remove it
+                continue;
             }
 
             if (stpMode == OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST

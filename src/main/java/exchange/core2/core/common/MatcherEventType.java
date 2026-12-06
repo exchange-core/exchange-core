@@ -31,5 +31,9 @@ public enum MatcherEventType {
     REDUCE,
 
     // Custom binary data attached
-    BINARY_EVENT
+    BINARY_EVENT,
+
+    // A resting GTC order (matchedOrder* fields) had expired and was cancelled when matching reached it.
+    // Settled by the owner of that order: its side is opposite to the command's action.
+    EXPIRE
 }
