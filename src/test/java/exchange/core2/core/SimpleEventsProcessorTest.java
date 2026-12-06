@@ -63,6 +63,9 @@ public final class SimpleEventsProcessorTest {
     @Captor
     private ArgumentCaptor<IEventsHandler.RejectEvent> rejectEventCaptor;
 
+    @Captor
+    private ArgumentCaptor<IEventsHandler.ExpireEvent> expireEventCaptor;
+
     @BeforeEach
     public void before() {
         processor = new SimpleEventsProcessor(handler);
@@ -374,6 +377,80 @@ public final class SimpleEventsProcessorTest {
         assertThat(rejectEvent.getUid(), Is.is(TestConstants.uidOf(29851)));
     }
 
+
+    @Test
+    public void shouldHandleExpiredMakers() {
+
+        OrderCommand cmd = samplePlaceOrderCommand();
+
+        cmd.matcherEvent = MatcherTradeEvent.builder()
+                .eventType(MatcherEventType.EXPIRE)
+                .activeOrderCompleted(false)
+                .matchedOrderId(TestConstants.orderIdOf(276810L))
+                .matchedOrderUid(TestConstants.uidOf(10332))
+                .matchedOrderCompleted(true)
+                .price(20100L)
+                .size(500L)
+                .nextEvent(MatcherTradeEvent.builder()
+                        .eventType(MatcherEventType.TRADE)
+                        .activeOrderCompleted(false)
+                        .matchedOrderId(TestConstants.orderIdOf(276811L))
+                        .matchedOrderUid(TestConstants.uidOf(10333))
+                        .matchedOrderCompleted(true)
+                        .price(20110L)
+                        .size(8272L)
+                        .nextEvent(null)
+                        .build())
+                .build();
+
+        processor.accept(cmd, 192837L);
+
+        verify(handler, times(1)).commandResult(commandResultCaptor.capture());
+        verify(handler, never()).rejectEvent(any());
+        verify(handler, never()).reduceEvent(any());
+        verify(handler, times(1)).tradeEvent(tradeEventCaptor.capture());
+        verify(handler, times(1)).expireEvent(expireEventCaptor.capture());
+
+        assertEquals(new IEventsHandler.ExpireEvent(3, 500L, 20100L, TestConstants.orderIdOf(276810L),
+                TestConstants.uidOf(10332), cmd.timestamp), expireEventCaptor.getValue());
+
+        List<IEventsHandler.Trade> trades = tradeEventCaptor.getValue().getTrades();
+        assertThat(trades.size(), Is.is(1));
+        assertThat(trades.get(0).getMakerOrderId(), Is.is(TestConstants.orderIdOf(276811L)));
+        assertThat(tradeEventCaptor.getValue().getTotalVolume(), Is.is(8272L));
+    }
+
+    @Test
+    public void shouldHandleMoveOfExpiredOrder() {
+
+        OrderCommand cmd = OrderCommand.builder()
+                .command(OrderCommandType.MOVE_ORDER)
+                .orderId(TestConstants.orderIdOf(123L))
+                .symbol(3)
+                .price(20200L)
+                .uid(TestConstants.uidOf(29851))
+                .timestamp(1578930983745201L)
+                .resultCode(CommandResultCode.MATCHING_ORDER_EXPIRED)
+                .matcherEvent(MatcherTradeEvent.builder()
+                        .eventType(MatcherEventType.REDUCE)
+                        .activeOrderCompleted(true)
+                        .price(20100L)
+                        .size(8272L)
+                        .nextEvent(null)
+                        .build())
+                .build();
+
+        processor.accept(cmd, 192837L);
+
+        verify(handler, times(1)).commandResult(commandResultCaptor.capture());
+        verify(handler, never()).reduceEvent(any());
+        verify(handler, never()).tradeEvent(any());
+        verify(handler, times(1)).expireEvent(expireEventCaptor.capture());
+
+        assertThat(commandResultCaptor.getValue().getResultCode(), Is.is(CommandResultCode.MATCHING_ORDER_EXPIRED));
+        assertEquals(new IEventsHandler.ExpireEvent(3, 8272L, 20100L, TestConstants.orderIdOf(123L),
+                TestConstants.uidOf(29851), 1578930983745201L), expireEventCaptor.getValue());
+    }
 
     private OrderCommand sampleCancelCommand() {
 

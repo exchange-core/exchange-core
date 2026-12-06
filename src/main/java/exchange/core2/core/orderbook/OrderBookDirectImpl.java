@@ -190,6 +190,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
         orderRecord.uidLo = cmd.uidLo;
         orderRecord.fees = feesCache.get(cmd.orderTakerFee, cmd.orderMakerFee);
         orderRecord.timestamp = cmd.timestamp;
+        orderRecord.expireAt = cmd.expireAt;
         orderRecord.filled = filledSize;
 
         // one probe checks for a duplicate and inserts
@@ -236,16 +237,22 @@ public final class OrderBookDirectImpl implements IOrderBook {
     /**
      * Same result as {@link IOrderBook#canFill}: walks the maker orders in execution order and allocates nothing.
      * With self-trade protection CANCEL_NEWEST it stops at the first own order, as matching would.
+     * Expired orders do not count: matching removes them.
      */
     private boolean canFillByOrders(final OrderCommand cmd) {
         if (cmd.size <= 0) {
             return false;
         }
         final boolean buy = cmd.action == OrderAction.BID;
+        final long nowNs = cmd.timestamp;
         long remaining = cmd.size;
         for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
             if (buy ? makerOrder.price > cmd.price : makerOrder.price < cmd.price) {
                 return false;
+            }
+            if (IOrder.isExpired(makerOrder.expireAt, nowNs)) {
+                // matching will remove it
+                continue;
             }
             if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
                 return false;
@@ -261,16 +268,22 @@ public final class OrderBookDirectImpl implements IOrderBook {
     /**
      * Same result as {@link IOrderBook#canFillBudget}: walks the maker orders in execution order and allocates nothing.
      * With self-trade protection CANCEL_NEWEST it stops at the first own order, as matching would.
+     * Expired orders do not count: matching removes them.
      */
     private boolean canFillBudgetByOrders(final OrderCommand cmd) {
         if (cmd.size <= 0) {
             return false;
         }
         final boolean buy = cmd.action == OrderAction.BID;
+        final long nowNs = cmd.timestamp;
         long remaining = cmd.size;
         long total = 0;
         try {
             for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
+                if (IOrder.isExpired(makerOrder.expireAt, nowNs)) {
+                    // matching will remove it
+                    continue;
+                }
                 if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
                     return false;
                 }
@@ -328,49 +341,56 @@ public final class OrderBookDirectImpl implements IOrderBook {
 
         final long takerUidHi = takerOrder.getUidHi();
         final long takerUidLo = takerOrder.getUidLo();
+        final long nowNs = triggerCmd.timestamp;
         boolean selfTradeDetected = false;
 
         // iterate through all orders
         do {
 
-            if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == takerUidHi && makerOrder.uidLo == takerUidLo) {
-                selfTradeDetected = true;
-                break;
-            }
+            final MatcherTradeEvent event;
+            if (IOrder.isExpired(makerOrder.expireAt, nowNs)) {
+                // expired maker: cancel it and continue with the next one (before the self-trade check: it is not there)
+                final long unmatchedSize = makerOrder.size - makerOrder.filled;
+                makerOrder.parent.volume -= unmatchedSize;
+                makerOrder.parent.numOrders--;
+                event = eventsHelper.sendExpireEvent(makerOrder, unmatchedSize);
 
-//            log.debug("  matching from maker order: {}", makerOrder);
+            } else {
 
-            // calculate exact volume can fill for this order
-            final long tradeSize = Math.min(remainingSize, makerOrder.size - makerOrder.filled);
+                if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == takerUidHi && makerOrder.uidLo == takerUidLo) {
+                    selfTradeDetected = true;
+                    break;
+                }
+
+//                log.debug("  matching from maker order: {}", makerOrder);
+
+                // calculate exact volume can fill for this order
+                final long tradeSize = Math.min(remainingSize, makerOrder.size - makerOrder.filled);
 //                log.debug("  tradeSize: {} MIN(remainingSize={}, makerOrder={})", tradeSize, remainingSize, makerOrder.size - makerOrder.filled);
 
-            makerOrder.filled += tradeSize;
-            makerOrder.parent.volume -= tradeSize;
-            remainingSize -= tradeSize;
+                makerOrder.filled += tradeSize;
+                makerOrder.parent.volume -= tradeSize;
+                remainingSize -= tradeSize;
 
-            // remove from order book filled orders
-            final boolean makerCompleted = makerOrder.size == makerOrder.filled;
-            if (makerCompleted) {
-                makerOrder.parent.numOrders--;
+                // remove from order book filled orders
+                final boolean makerCompleted = makerOrder.size == makerOrder.filled;
+                if (makerCompleted) {
+                    makerOrder.parent.numOrders--;
+                }
+
+                event = eventsHelper.sendTradeEvent(makerOrder, makerCompleted, remainingSize == 0, tradeSize,
+                        isBidAction ? takerReserveBidPrice : makerOrder.reserveBidPrice);
+
+                if (!makerCompleted) {
+                    // maker not completed -> no unmatched volume left, can exit matching loop
+                    appendEvent(triggerCmd, eventsTail, event);
+                    break;
+                }
             }
 
-            final MatcherTradeEvent tradeEvent = eventsHelper.sendTradeEvent(makerOrder, makerCompleted, remainingSize == 0, tradeSize,
-                    isBidAction ? takerReserveBidPrice : makerOrder.reserveBidPrice);
+            eventsTail = appendEvent(triggerCmd, eventsTail, event);
 
-            if (eventsTail == null) {
-                triggerCmd.matcherEvent = tradeEvent;
-            } else {
-                eventsTail.nextEvent = tradeEvent;
-            }
-            eventsTail = tradeEvent;
-
-            if (!makerCompleted) {
-                // maker not completed -> no unmatched volume left, can exit matching loop
-//                    log.debug("  not completed, exit");
-                break;
-            }
-
-            // if completed can remove maker order
+            // if completed or expired can remove maker order
             orderIdIndex.remove(makerOrder.orderIdHi, makerOrder.orderIdLo);
             objectsPool.put(ObjectsPool.DIRECT_ORDER, makerOrder);
 
@@ -416,6 +436,17 @@ public final class OrderBookDirectImpl implements IOrderBook {
 
         // return filled amount
         return takerOrder.getSize() - remainingSize;
+    }
+
+    private static MatcherTradeEvent appendEvent(final OrderCommand cmd,
+                                                final MatcherTradeEvent eventsTail,
+                                                final MatcherTradeEvent event) {
+        if (eventsTail == null) {
+            cmd.matcherEvent = event;
+        } else {
+            eventsTail.nextEvent = event;
+        }
+        return event;
     }
 
     @Override
@@ -491,6 +522,19 @@ public final class OrderBookDirectImpl implements IOrderBook {
         final DirectOrder orderToMove = orderIdIndex.get(cmd.orderIdHi, cmd.orderIdLo);
         if (orderToMove == null || orderToMove.uidHi != cmd.uidHi || orderToMove.uidLo != cmd.uidLo) {
             return CommandResultCode.MATCHING_UNKNOWN_ORDER_ID;
+        }
+
+        if (IOrder.isExpired(orderToMove.expireAt, cmd.timestamp)) {
+            // an expired order can not trade again: cancel it
+            orderIdIndex.remove(cmd.orderIdHi, cmd.orderIdLo);
+            objectsPool.put(ObjectsPool.DIRECT_ORDER, orderToMove);
+            final Bucket freeBucket = removeOrder(orderToMove);
+            if (freeBucket != null) {
+                objectsPool.put(ObjectsPool.DIRECT_BUCKET, freeBucket);
+            }
+            cmd.copySettlementFields(orderToMove);
+            cmd.matcherEvent = eventsHelper.sendReduceEvent(orderToMove, orderToMove.size - orderToMove.filled, true);
+            return CommandResultCode.MATCHING_ORDER_EXPIRED;
         }
 
         final CommandResultCode priceCheck = IOrderBook.validateMovePrice(symbolSpec, orderToMove, cmd.price);
@@ -825,6 +869,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
                         .orderTakerFee(order.getOrderTakerFee())
                         .orderMakerFee(order.getOrderMakerFee())
                         .timestamp(order.timestamp)
+                        .expireAt(order.expireAt)
                         .build());
             }
         });
@@ -915,6 +960,9 @@ public final class OrderBookDirectImpl implements IOrderBook {
 
         public long timestamp;
 
+        // exchange time when the order expires (nanoseconds since the Unix epoch), 0 - never
+        public long expireAt;
+
         // fee overrides, null for symbol fees; a reference instead of two longs keeps the object smaller
         public OrderFees fees;
 
@@ -941,13 +989,16 @@ public final class OrderBookDirectImpl implements IOrderBook {
             this.filled = bytes.readLong(); // filled
             this.reserveBidPrice = bytes.readLong(); // price2
             final byte actionAndFlags = bytes.readByte();
-            this.action = OrderAction.of((byte) (actionAndFlags & ~Order.FEE_OVERRIDES_FLAG));
+            this.action = OrderAction.of((byte) (actionAndFlags & ~(Order.FEE_OVERRIDES_FLAG | Order.EXPIRE_AT_FLAG)));
             this.uidHi = bytes.readLong(); // uid
             this.uidLo = bytes.readLong();
             if ((actionAndFlags & Order.FEE_OVERRIDES_FLAG) != 0) {
                 final long takerFee = bytes.readLong();
                 final long makerFee = bytes.readLong();
                 this.fees = OrderFees.of(takerFee, makerFee);
+            }
+            if ((actionAndFlags & Order.EXPIRE_AT_FLAG) != 0) {
+                this.expireAt = bytes.readLong();
             }
             this.timestamp = bytes.readLong(); // timestamp
             // this.userCookie = bytes.readInt();  // userCookie
@@ -963,7 +1014,8 @@ public final class OrderBookDirectImpl implements IOrderBook {
             return "[" + new UUID(orderIdHi, orderIdLo) + " " + (action == OrderAction.ASK ? 'A' : 'B')
                     + price + ":" + size + "F" + filled
                     // + " C" + userCookie
-                    + " U" + new UUID(uidHi, uidLo) + " fX" + getOrderTakerFee() + " fY" + getOrderMakerFee() + "]";
+                    + " U" + new UUID(uidHi, uidLo) + " fX" + getOrderTakerFee() + " fY" + getOrderMakerFee()
+                    + (expireAt != 0L ? " E" + expireAt : "") + "]";
         }
 
         @Override
@@ -994,7 +1046,8 @@ public final class OrderBookDirectImpl implements IOrderBook {
                     && uidHi == other.uidHi
                     && uidLo == other.uidLo
                     && getOrderTakerFee() == other.getOrderTakerFee()
-                    && getOrderMakerFee() == other.getOrderMakerFee();
+                    && getOrderMakerFee() == other.getOrderMakerFee()
+                    && expireAt == other.expireAt;
         }
 
         @Override
@@ -1100,6 +1153,11 @@ public final class OrderBookDirectImpl implements IOrderBook {
             return this.timestamp;
         }
 
+        @Override
+        public long getExpireAt() {
+            return this.expireAt;
+        }
+
         public static class DirectOrderBuilder {
             private long orderIdHi;
             private long orderIdLo;
@@ -1113,6 +1171,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
             private long orderTakerFee = -1;
             private long orderMakerFee = -1;
             private long timestamp;
+            private long expireAt;
             private Bucket parent;
             private DirectOrder next;
             private DirectOrder prev;
@@ -1172,6 +1231,11 @@ public final class OrderBookDirectImpl implements IOrderBook {
                 return this;
             }
 
+            public OrderBookDirectImpl.DirectOrder.DirectOrderBuilder expireAt(long expireAt) {
+                this.expireAt = expireAt;
+                return this;
+            }
+
             public OrderBookDirectImpl.DirectOrder.DirectOrderBuilder parent(Bucket parent) {
                 this.parent = parent;
                 return this;
@@ -1188,8 +1252,10 @@ public final class OrderBookDirectImpl implements IOrderBook {
             }
 
             public OrderBookDirectImpl.DirectOrder build() {
-                return new DirectOrder(orderIdHi, orderIdLo, price, size, filled, reserveBidPrice, action, uidHi, uidLo,
-                        orderTakerFee, orderMakerFee, timestamp, parent, next, prev);
+                final DirectOrder order = new DirectOrder(orderIdHi, orderIdLo, price, size, filled, reserveBidPrice, action,
+                        uidHi, uidLo, orderTakerFee, orderMakerFee, timestamp, parent, next, prev);
+                order.expireAt = expireAt;
+                return order;
             }
 
             @Override

@@ -72,6 +72,27 @@ public final class OrderBookEventsHelper {
 
     }
 
+    /**
+     * A resting order had expired and is removed by matching. The event carries everything its owner needs to release
+     * the hold: the order's side is opposite to the action of the command.
+     */
+    public MatcherTradeEvent sendExpireEvent(final IOrder order, final long unmatchedSize) {
+        final MatcherTradeEvent event = newMatcherEvent();
+        event.eventType = MatcherEventType.EXPIRE;
+        event.section = 0;
+        event.activeOrderCompleted = false;
+        event.matchedOrderIdHi = order.getOrderIdHi();
+        event.matchedOrderIdLo = order.getOrderIdLo();
+        event.matchedOrderUidHi = order.getUidHi();
+        event.matchedOrderUidLo = order.getUidLo();
+        event.matchedOrderFees = order.getOrderFees();
+        event.matchedOrderCompleted = true;
+        event.price = order.getPrice();
+        event.size = unmatchedSize;
+        event.bidderHoldPrice = order.getReserveBidPrice();
+        return event;
+    }
+
     public MatcherTradeEvent sendReduceEvent(final IOrder order, final long reduceSize, final boolean completed) {
 //        log.debug("Cancel ");
         final MatcherTradeEvent event = newMatcherEvent();

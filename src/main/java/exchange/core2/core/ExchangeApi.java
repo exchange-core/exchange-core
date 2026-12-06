@@ -483,6 +483,7 @@ public final class ExchangeApi {
         cmd.userCookie = api.userCookie;
         cmd.orderTakerFee = api.orderTakerFee;
         cmd.orderMakerFee = api.orderMakerFee;
+        cmd.expireAt = api.expireAt;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
@@ -834,6 +835,27 @@ public final class ExchangeApi {
             long orderTakerFee,
             long orderMakerFee,
             Consumer<OrderCommand> callback) {
+        return placeNewOrder(orderId, userCookie, price, reservedBidPrice, size, action, orderType, symbol, uid,
+                orderTakerFee, orderMakerFee, 0L, callback);
+    }
+
+    /**
+     * @param expireAt GTC only: the order expires at this exchange time, nanoseconds since the Unix epoch; 0 - never
+     */
+    public long placeNewOrder(
+            UUID orderId,
+            int userCookie,
+            long price,
+            long reservedBidPrice,
+            long size,
+            OrderAction action,
+            OrderType orderType,
+            int symbol,
+            UUID uid,
+            long orderTakerFee,
+            long orderMakerFee,
+            long expireAt,
+            Consumer<OrderCommand> callback) {
 
         return publisher.publish((cmd, seq) -> {
             cmd.command = OrderCommandType.PLACE_ORDER;
@@ -850,6 +872,7 @@ public final class ExchangeApi {
             cmd.setUid(uid);
             cmd.orderTakerFee = orderTakerFee;
             cmd.orderMakerFee = orderMakerFee;
+            cmd.expireAt = expireAt;
             cmd.userCookie = userCookie;
             registerCallback(seq, callback);
         });
@@ -877,6 +900,25 @@ public final class ExchangeApi {
                               long uidHi, long uidLo,
                               long orderTakerFee,
                               long orderMakerFee) {
+        placeNewOrder(serviceFlags, eventsGroup, timestampNs, orderIdHi, orderIdLo, userCookie, price, reservedBidPrice,
+                size, action, orderType, symbol, uidHi, uidLo, orderTakerFee, orderMakerFee, 0L);
+    }
+
+    public void placeNewOrder(int serviceFlags,
+                              long eventsGroup,
+                              long timestampNs,
+                              long orderIdHi, long orderIdLo,
+                              int userCookie,
+                              long price,
+                              long reservedBidPrice,
+                              long size,
+                              OrderAction action,
+                              OrderType orderType,
+                              int symbol,
+                              long uidHi, long uidLo,
+                              long orderTakerFee,
+                              long orderMakerFee,
+                              long expireAt) {
 
         publisher.publish((cmd, seq) -> {
             cmd.serviceFlags = serviceFlags;
@@ -898,6 +940,7 @@ public final class ExchangeApi {
             cmd.uidLo = uidLo;
             cmd.orderTakerFee = orderTakerFee;
             cmd.orderMakerFee = orderMakerFee;
+            cmd.expireAt = expireAt;
             cmd.userCookie = userCookie;
         });
     }

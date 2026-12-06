@@ -15,7 +15,11 @@
  */
 package exchange.core2.core.orderbook;
 
+import exchange.core2.collections.objpool.ObjectsPool;
+import exchange.core2.core.common.IOrder;
+import exchange.core2.core.common.config.LoggingConfiguration;
 import exchange.core2.tests.util.TestConstants;
+import net.openhft.chronicle.bytes.Bytes;
 import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.config.OrdersProcessingConfiguration;
@@ -1158,6 +1162,200 @@ public abstract class OrderBookBaseTest {
             localOrderBook.validateInternalState();
         });
 
+    }
+
+    // ------------------------------- GTT ORDERS --------------------------------
+
+    private static OrderCommand gtt(long orderId, UUID uid, long price, long size, OrderAction action, long expireAt, long nowNs) {
+        final OrderCommand cmd = OrderCommand.newOrder(GTC, TestConstants.orderIdOf(orderId), uid, price,
+                action == BID ? price : 0L, size, action);
+        cmd.expireAt = expireAt;
+        cmd.timestamp = nowNs;
+        return cmd;
+    }
+
+    private static OrderCommand at(OrderCommand cmd, long nowNs) {
+        cmd.timestamp = nowNs;
+        return cmd;
+    }
+
+    private IOrder orderById(long orderId) {
+        final UUID id = TestConstants.orderIdOf(orderId);
+        return orderBook.getOrderById(id.getMostSignificantBits(), id.getLeastSignificantBits());
+    }
+
+    private static void checkEventExpire(MatcherTradeEvent event, long orderId, UUID uid, long price, long size) {
+        assertThat(event.eventType, is(MatcherEventType.EXPIRE));
+        assertThat(event.getMatchedOrderId(), is(TestConstants.orderIdOf(orderId)));
+        assertThat(event.getMatchedOrderUid(), is(uid));
+        assertThat(event.price, is(price));
+        assertThat(event.size, is(size));
+        assertTrue(event.matchedOrderCompleted);
+        assertFalse(event.activeOrderCompleted);
+    }
+
+    @Test
+    public void gttExpiredMakersAreCancelledWhenMatchingReachesThem() {
+        clearOrderBook();
+        processAndValidate(gtt(2001, UID_1, 100, 10, ASK, 1_000, 0), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2002), UID_1, 100, 0, 5, ASK), 0), SUCCESS);
+        processAndValidate(gtt(2003, UID_1, 101, 7, ASK, 5_000, 0), SUCCESS);
+        processAndValidate(gtt(2004, UID_1, 105, 3, ASK, 1_000, 0), SUCCESS);
+
+        // 2001 expires exactly at expireAt; the taker does not reach 2004
+        final OrderCommand taker = at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2010), UID_2, 101, 101, 6, BID), 1_000);
+        processAndValidate(taker, SUCCESS);
+
+        final List<MatcherTradeEvent> events = taker.extractEvents();
+        assertThat(events.size(), is(3));
+        checkEventExpire(events.get(0), 2001, UID_1, 100, 10);
+        checkEventTrade(events.get(1), 2002, 100, 5);
+        checkEventTrade(events.get(2), 2003, 101, 1);
+        assertTrue(events.get(2).activeOrderCompleted);
+
+        assertNull(orderById(2001));
+        assertNull(orderById(2002));
+        assertEquals(5_000L, orderById(2003).getExpireAt());
+        // matching did not reach it: it stays until then
+        assertEquals(1_000L, orderById(2004).getExpireAt());
+        assertEquals(new L2MarketData(new long[]{101, 105}, new long[]{6, 3}, new long[]{1, 1}, new long[0], new long[0], new long[0]),
+                orderBook.getL2MarketDataSnapshot(25));
+    }
+
+    @Test
+    public void gttTradesBeforeExpireAt() {
+        clearOrderBook();
+        processAndValidate(gtt(2001, UID_1, 100, 10, BID, 1_000, 0), SUCCESS);
+
+        final OrderCommand taker = at(OrderCommand.newOrder(IOC, TestConstants.orderIdOf(2010), UID_2, 100, 0, 4, ASK), 999);
+        processAndValidate(taker, SUCCESS);
+
+        final List<MatcherTradeEvent> events = taker.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventTrade(events.get(0), 2001, 100, 4);
+        assertEquals(1_000L, orderById(2001).getExpireAt());
+        assertEquals(6L, orderById(2001).getSize() - orderById(2001).getFilled());
+    }
+
+    @Test
+    public void gttFokSkipsExpiredOrders() {
+        clearOrderBook();
+        processAndValidate(gtt(2001, UID_1, 100, 10, ASK, 1_000, 0), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2002), UID_1, 100, 0, 5, ASK), 0), SUCCESS);
+
+        // only 5 are valid: rejected, and nothing is matched or removed
+        final OrderCommand fok8 = at(OrderCommand.newOrder(FOK, TestConstants.orderIdOf(2010), UID_2, 100, 100, 8, BID), 2_000);
+        processAndValidate(fok8, SUCCESS);
+        List<MatcherTradeEvent> events = fok8.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventRejection(events.get(0), 8, 100, null);
+        assertNotNull(orderById(2001));
+
+        // a budget of 499 can not buy the 5 valid lots
+        final OrderCommand budget499 = at(OrderCommand.newOrder(FOK_BUDGET, TestConstants.orderIdOf(2011), UID_2, 499, 499, 5, BID), 2_000);
+        processAndValidate(budget499, SUCCESS);
+        events = budget499.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventRejection(events.get(0), 5, 499, null);
+
+        final OrderCommand budget500 = at(OrderCommand.newOrder(FOK_BUDGET, TestConstants.orderIdOf(2012), UID_2, 500, 500, 5, BID), 2_000);
+        processAndValidate(budget500, SUCCESS);
+        events = budget500.extractEvents();
+        assertThat(events.size(), is(2));
+        checkEventExpire(events.get(0), 2001, UID_1, 100, 10);
+        checkEventTrade(events.get(1), 2002, 100, 5);
+
+        processAndValidate(gtt(2003, UID_1, 100, 10, ASK, 3_000, 2_000), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2004), UID_1, 100, 0, 5, ASK), 2_000), SUCCESS);
+        final OrderCommand fok5 = at(OrderCommand.newOrder(FOK, TestConstants.orderIdOf(2013), UID_2, 100, 100, 5, BID), 3_000);
+        processAndValidate(fok5, SUCCESS);
+        events = fok5.extractEvents();
+        assertThat(events.size(), is(2));
+        checkEventExpire(events.get(0), 2003, UID_1, 100, 10);
+        checkEventTrade(events.get(1), 2004, 100, 5);
+        assertEquals(0, orderBook.getL2MarketDataSnapshot(25).askSize);
+    }
+
+    @Test
+    public void gttMoveOfExpiredOrderCancelsIt() {
+        clearOrderBook();
+        processAndValidate(gtt(2001, UID_1, 90, 10, BID, 1_000, 0), SUCCESS);
+        processAndValidate(gtt(2002, UID_1, 80, 3, BID, 1_000, 0), SUCCESS);
+
+        // before expireAt a move works and keeps the expiration
+        processAndValidate(at(OrderCommand.update(TestConstants.orderIdOf(2002), UID_1, 75), 999), SUCCESS);
+        assertEquals(1_000L, orderById(2002).getExpireAt());
+
+        final OrderCommand move = at(OrderCommand.update(TestConstants.orderIdOf(2001), UID_1, 95), 1_000);
+        processAndValidate(move, MATCHING_ORDER_EXPIRED);
+        final List<MatcherTradeEvent> events = move.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventReduce(events.get(0), 10, 90, true, 90L);
+        assertThat(move.action, is(BID));
+        assertNull(orderById(2001));
+
+        // an expired order can still be cancelled
+        final OrderCommand cancel = at(OrderCommand.cancel(TestConstants.orderIdOf(2002), UID_1), 1_000);
+        processAndValidate(cancel, SUCCESS);
+        checkEventReduce(cancel.matcherEvent, 3, 75, true, 80L);
+        assertEquals(0, orderBook.getL2MarketDataSnapshot(25).bidSize);
+    }
+
+    @Test
+    public void gttExpiredOwnOrderIsNotSelfTrade() {
+        this.orderBook = createNewOrderBook(OrdersProcessingConfiguration.builder()
+                .riskProcessingMode(OrdersProcessingConfiguration.RiskProcessingMode.FULL_PER_CURRENCY)
+                .marginTradingMode(OrdersProcessingConfiguration.MarginTradingMode.MARGIN_TRADING_ENABLED)
+                .selfTradeProtectionMode(OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST)
+                .build());
+
+        processAndValidate(gtt(2001, UID_1, 100, 5, ASK, 1_000, 0), SUCCESS);
+        processAndValidate(at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2002), UID_2, 100, 0, 5, ASK), 0), SUCCESS);
+
+        final OrderCommand taker = at(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2010), UID_1, 100, 100, 5, BID), 1_000);
+        processAndValidate(taker, SUCCESS);
+        final List<MatcherTradeEvent> events = taker.extractEvents();
+        assertThat(events.size(), is(2));
+        checkEventExpire(events.get(0), 2001, UID_1, 100, 5);
+        checkEventTrade(events.get(1), 2002, 100, 5);
+    }
+
+    @Test
+    public void gttSerializationKeepsExpireAt() {
+        processAndValidate(gtt(2001, UID_1, 81598, 10, ASK, 1_000, 0), SUCCESS);
+        processAndValidate(gtt(2002, UID_2, 81580, 7, BID, Long.MAX_VALUE, 0), SUCCESS);
+
+        final Bytes<?> bytes = Bytes.allocateElasticOnHeap();
+        orderBook.writeMarshallable(bytes);
+        final IOrderBook restored = IOrderBook.create(bytes, ObjectsPool.createDefaultTestPool(),
+                OrderBookEventsHelper.NON_POOLED_EVENTS_HELPER, LoggingConfiguration.DEFAULT);
+
+        assertEquals(orderBook.stateHash(), restored.stateHash());
+        final UUID id1 = TestConstants.orderIdOf(2001);
+        final UUID id2 = TestConstants.orderIdOf(2002);
+        final UUID id3 = TestConstants.orderIdOf(3);
+        assertEquals(1_000L, restored.getOrderById(id1.getMostSignificantBits(), id1.getLeastSignificantBits()).getExpireAt());
+        assertEquals(Long.MAX_VALUE, restored.getOrderById(id2.getMostSignificantBits(), id2.getLeastSignificantBits()).getExpireAt());
+        assertEquals(0L, restored.getOrderById(id3.getMostSignificantBits(), id3.getLeastSignificantBits()).getExpireAt());
+
+        // expireAt is part of the state
+        final IOrderBook other = createNewOrderBook();
+        fillFixtureInto(other);
+        processAndValidateOn(other, gtt(2001, UID_1, 81598, 10, ASK, 1_001, 0));
+        processAndValidateOn(other, gtt(2002, UID_2, 81580, 7, BID, Long.MAX_VALUE, 0));
+        assertNotEquals(orderBook.stateHash(), other.stateHash());
+    }
+
+    private void fillFixtureInto(IOrderBook book) {
+        final IOrderBook saved = this.orderBook;
+        this.orderBook = book;
+        fillFixture();
+        this.orderBook = saved;
+    }
+
+    private static void processAndValidateOn(IOrderBook book, OrderCommand cmd) {
+        assertThat(IOrderBook.processCommand(book, cmd), is(SUCCESS));
+        book.validateInternalState();
     }
 
     // ------------------------------- UTILITY METHODS --------------------------

@@ -59,6 +59,9 @@ public class OrderCommand implements IOrder {
     // exchange time, nanoseconds since the Unix epoch: assigned by CommandClock before journaling, never decreasing
     public long timestamp;
 
+    // PLACE_ORDER: GTC order expires at this exchange time (nanoseconds since the Unix epoch), 0 - never
+    public long expireAt;
+
     public int userCookie;
 
     // filled by grouping processor:
@@ -181,6 +184,7 @@ public class OrderCommand implements IOrder {
         cmd2.orderType = this.orderType;
         cmd2.orderTakerFee = this.orderTakerFee;
         cmd2.orderMakerFee = this.orderMakerFee;
+        cmd2.expireAt = this.expireAt;
     }
 
     // A move, cancellation or reduction must settle against the original order.
@@ -225,6 +229,11 @@ public class OrderCommand implements IOrder {
     @Override
     public long getFilled() {
         return 0;
+    }
+
+    @Override
+    public long getExpireAt() {
+        return expireAt;
     }
 
     @Override
@@ -296,6 +305,7 @@ public class OrderCommand implements IOrder {
                 + ", orderType=" + this.orderType
                 + ", uid=" + this.getUid()
                 + ", timestamp=" + this.getTimestamp()
+                + ", expireAt=" + this.expireAt
                 + ", userCookie=" + this.userCookie
                 + ", eventsGroup=" + this.eventsGroup
                 + ", serviceFlags=" + this.serviceFlags

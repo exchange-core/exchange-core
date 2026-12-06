@@ -453,6 +453,11 @@ public final class RiskEngine implements WriteBytesMarshallable {
             return CommandResultCode.INVALID_SYMBOL;
         }
 
+        // only a resting order can expire, and not before it is placed
+        if (cmd.expireAt != 0L && (cmd.orderType != OrderType.GTC || cmd.expireAt <= cmd.timestamp)) {
+            return CommandResultCode.INVALID_EXPIRE_TIME;
+        }
+
         if (cfgIgnoreRiskProcessing) {
             // skip processing
             return CommandResultCode.VALID_FOR_MATCHING_ENGINE;
@@ -786,6 +791,20 @@ public final class RiskEngine implements WriteBytesMarshallable {
                                           final long makerFee,
                                           final UserProfile takerUp,
                                           final SymbolPositionRecord takerSpr) {
+
+        if (ev.eventType == MatcherEventType.EXPIRE) {
+            // expired maker: release its pending hold; the taker is not involved
+            if (uidForThisHandler(ev.matchedOrderUidHi, ev.matchedOrderUidLo)) {
+                final UserProfile maker = userProfileService.getUserProfileOrAddSuspended(ev.matchedOrderUidHi, ev.matchedOrderUidLo);
+                final SymbolPositionRecord makerSpr = maker.getPositionRecordOrThrowEx(spec.symbolId);
+                makerSpr.pendingRelease(takerAction.opposite(), ev.size);
+                if (makerSpr.isEmpty()) {
+                    removePositionRecord(makerSpr, maker);
+                }
+            }
+            return;
+        }
+
         if (takerUp != null) {
             if (ev.eventType == MatcherEventType.TRADE) {
                 // update taker's position
@@ -856,6 +875,18 @@ public final class RiskEngine implements WriteBytesMarshallable {
         final int quoteCurrency = spec.quoteCurrency;
         long makerFees = 0L;
         while (ev != null) {
+
+            if (ev.eventType == MatcherEventType.EXPIRE) {
+                // expired buying maker: release its hold as a cancellation would
+                if (uidForThisHandler(ev.matchedOrderUidHi, ev.matchedOrderUidLo)) {
+                    final UserProfile maker = userProfileService.getUserProfileOrAddSuspended(ev.matchedOrderUidHi, ev.matchedOrderUidLo);
+                    final long holdFee = CoreArithmeticUtils.bidHoldFee(ev.getMatchedOrderTakerFee(), ev.getMatchedOrderMakerFee(), spec);
+                    maker.accounts.addAndGet(quoteCurrency, CoreArithmeticUtils.calculateAmountBidHold(ev.size, ev.bidderHoldPrice, holdFee, spec));
+                }
+                ev = ev.nextEvent;
+                continue;
+            }
+
             assert ev.eventType == MatcherEventType.TRADE;
 
             // aggregate transfers for selling taker
@@ -910,6 +941,17 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
         long makerFees = 0L;
         while (ev != null) {
+
+            if (ev.eventType == MatcherEventType.EXPIRE) {
+                // expired selling maker: return the base currency it held
+                if (uidForThisHandler(ev.matchedOrderUidHi, ev.matchedOrderUidLo)) {
+                    final UserProfile maker = userProfileService.getUserProfileOrAddSuspended(ev.matchedOrderUidHi, ev.matchedOrderUidLo);
+                    maker.accounts.addAndGet(spec.baseCurrency, CoreArithmeticUtils.calculateAmountAsk(ev.size, spec));
+                }
+                ev = ev.nextEvent;
+                continue;
+            }
+
             assert ev.eventType == MatcherEventType.TRADE;
 
             // perform transfers for taker

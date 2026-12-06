@@ -26,7 +26,8 @@ import exchange.core2.revelator.Revelator;
  * Fixed 12-long payload codec for {@link OrderCommand} frames stored in a {@link Revelator} ring.
  * <p>
  * Together with Revelator's 4-long frame header ({@code msgType}, {@code correlationId}, {@code timestamp},
- * {@code payloadSize}), each command occupies exactly 16 longs (128 bytes = 2 cache lines).
+ * {@code payloadSize}), each command occupies exactly 16 longs (128 bytes = 2 cache lines). The header carries
+ * {@code timestamp} and {@code eventsGroup} (as the 56-bit correlation id).
  */
 final class OrderCommandFrame {
 
@@ -36,7 +37,7 @@ final class OrderCommandFrame {
 
     static final int OFFSET_META = 0;
     static final int OFFSET_SYMBOL_COOKIE = 1;
-    static final int OFFSET_EVENTS_GROUP = 2;
+    static final int OFFSET_EXPIRE_AT = 2;
     static final int OFFSET_ORDER_ID_HI = 3;
     static final int OFFSET_ORDER_ID_LO = 4;
     static final int OFFSET_UID_HI = 5;
@@ -77,6 +78,7 @@ final class OrderCommandFrame {
         cmd.uidHi = 0L;
         cmd.uidLo = 0L;
         cmd.timestamp = 0L;
+        cmd.expireAt = 0L;
         cmd.userCookie = 0;
         cmd.eventsGroup = 0L;
         cmd.serviceFlags = 0;
@@ -100,7 +102,7 @@ final class OrderCommandFrame {
                 0,
                 w0,
                 w1,
-                src.eventsGroup,
+                src.expireAt,
                 src.orderIdHi,
                 src.orderIdLo,
                 src.uidHi);
@@ -123,10 +125,6 @@ final class OrderCommandFrame {
         return (int) buffer[index + OFFSET_SYMBOL_COOKIE];
     }
 
-    static long readEventsGroup(final long[] buffer, final int index) {
-        return buffer[index + OFFSET_EVENTS_GROUP];
-    }
-
     static long readUidHi(final long[] buffer, final int index) {
         return buffer[index + OFFSET_UID_HI];
     }
@@ -135,9 +133,14 @@ final class OrderCommandFrame {
         return buffer[index + OFFSET_UID_LO];
     }
 
+    /**
+     * @param timestamp     frame header timestamp: the exchange time of the command
+     * @param correlationId frame header correlation id: the events group of the command
+     */
     static void decodeInto(final long[] buffer,
                            final int index,
                            final long timestamp,
+                           final long correlationId,
                            final OrderCommand dst) {
         final long w0 = buffer[index + OFFSET_META];
         final long w1 = buffer[index + OFFSET_SYMBOL_COOKIE];
@@ -152,7 +155,8 @@ final class OrderCommandFrame {
         dst.symbol = (int) w1;
         dst.userCookie = (int) (w1 >>> 32);
 
-        dst.eventsGroup = buffer[index + OFFSET_EVENTS_GROUP];
+        dst.eventsGroup = correlationId;
+        dst.expireAt = buffer[index + OFFSET_EXPIRE_AT];
         dst.orderIdHi = buffer[index + OFFSET_ORDER_ID_HI];
         dst.orderIdLo = buffer[index + OFFSET_ORDER_ID_LO];
         dst.uidHi = buffer[index + OFFSET_UID_HI];

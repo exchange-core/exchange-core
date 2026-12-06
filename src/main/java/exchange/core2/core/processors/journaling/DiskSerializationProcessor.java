@@ -97,6 +97,9 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private static final int MAX_COMMAND_SIZE_BYTES = 256;
 
+    // PLACE_ORDER: action is bit 0, order type bits 1-4; this flag says that expireAt follows
+    private static final int PLACE_ORDER_EXPIRE_AT_FLAG = 0x40;
+
     private record JournalPosition(long sequenceOffset, long afterRingSequence) {}
 
     private record ReplayResult(long lastSequence, int lastPartition) {}
@@ -366,9 +369,14 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             }
             buffer.putInt(cmd.userCookie); // 4 bytes can be log-compressed
 
-            final int actionAndType = (cmd.orderType.getCode() << 1) | cmd.action.getCode();
+            final boolean hasExpireAt = cmd.expireAt != 0L;
+            final int actionAndType = (cmd.orderType.getCode() << 1) | cmd.action.getCode()
+                    | (hasExpireAt ? PLACE_ORDER_EXPIRE_AT_FLAG : 0);
             byte actionAndType1 = (byte) actionAndType;
             buffer.put(actionAndType1); // 1 byte
+            if (hasExpireAt) {
+                buffer.putLong(cmd.expireAt); // 8 bytes, GTT orders only
+            }
 
             if (debug)
                 log.debug("place order seq={} t={} orderId={} symbol={} uid={} price={} reserveBidPrice={} size={} userCookie={} {}/{} actionAndType={}",
@@ -656,12 +664,14 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final byte actionAndType = jr.readByte(); // 1 byte
                     final OrderAction orderAction = OrderAction.of((byte) (actionAndType & 0b1));
                     final OrderType orderType = OrderType.of((byte) ((actionAndType >> 1) & 0b1111));
+                    final long expireAt = (actionAndType & PLACE_ORDER_EXPIRE_AT_FLAG) != 0 ? jr.readLong() : 0L;
 
                     if (debug)
                         log.debug("place order seq={} t={} orderId={} symbol={} uid={} price={} reserveBidPrice={} size={} userCookie={} {}/{} actionAndType={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price, reservedBidPrice, size, userCookie, orderAction, orderType, actionAndType);
 
                     api.placeNewOrder(serviceFlags, eventsGroup, timestampNs, orderIdHi, orderIdLo, userCookie, price,
-                            reservedBidPrice, size, orderAction, orderType, symbol, uidHi, uidLo, orderTakerFee, orderMakerFee);
+                            reservedBidPrice, size, orderAction, orderType, symbol, uidHi, uidLo, orderTakerFee, orderMakerFee,
+                            expireAt);
 
                 } else if (cmdType == OrderCommandType.BALANCE_ADJUSTMENT) {
 

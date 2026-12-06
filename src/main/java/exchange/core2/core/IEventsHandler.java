@@ -31,7 +31,8 @@ import java.util.UUID;
  * <caption>Execution order</caption>
  * <tr><td>1. </td><td> commandResult</td></tr>
  * <tr><td>2A.  </td><td> optional reduceEvent <td> optional tradeEvent</td></tr>
- * <tr><td>2B. </td><td> <td>optional rejectEvent</td></tr>
+ * <tr><td>2B. </td><td> <td>optional expireEvent (one per expired order)</td></tr>
+ * <tr><td>2C. </td><td> <td>optional rejectEvent</td></tr>
  * <tr><td>3. </td><td> orderBook - mandatory for ApiOrderBookRequest, optional for other commands</td></tr>
  * </table>
  * Events processing will stop immediately if any handler throws an exception - you should consider wrapping logic into try-catch block if necessary.
@@ -65,6 +66,16 @@ public interface IEventsHandler {
      * @param reduceEvent - immutable object describing event details
      */
     void reduceEvent(ReduceEvent reduceEvent);
+
+    /**
+     * Method is called when a resting GTC order had expired and was cancelled: when matching reached it, or when its
+     * owner tried to move it. The order is removed from the book and its hold is released. Handlers that track open
+     * orders should override it.
+     *
+     * @param expireEvent - immutable object describing event details
+     */
+    default void expireEvent(ExpireEvent expireEvent) {
+    }
 
     /**
      * Method is called when order book snapshot (L2MarketData) was attached to commands by matching engine.
@@ -530,6 +541,78 @@ public interface IEventsHandler {
                     + ", orderId=" + this.getOrderId()
                     + ", uid=" + this.getUid()
                     + ", timestamp=" + this.getTimestamp() + ")";
+        }
+    }
+
+    class ExpireEvent {
+        public final int symbol;
+        public final long expiredVolume;
+        public final long price;
+        public final UUID orderId;
+        public final UUID uid;
+        // exchange time of the command that removed the order
+        public final long timestamp;
+
+        public ExpireEvent(int symbol, long expiredVolume, long price, UUID orderId, UUID uid, long timestamp) {
+            this.symbol = symbol;
+            this.expiredVolume = expiredVolume;
+            this.price = price;
+            this.orderId = orderId;
+            this.uid = uid;
+            this.timestamp = timestamp;
+        }
+
+        public int getSymbol() {
+            return this.symbol;
+        }
+
+        public long getExpiredVolume() {
+            return this.expiredVolume;
+        }
+
+        public long getPrice() {
+            return this.price;
+        }
+
+        public UUID getOrderId() {
+            return this.orderId;
+        }
+
+        public UUID getUid() {
+            return this.uid;
+        }
+
+        public long getTimestamp() {
+            return this.timestamp;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof ExpireEvent other
+                    && this.symbol == other.symbol
+                    && this.expiredVolume == other.expiredVolume
+                    && this.price == other.price
+                    && Objects.equals(this.orderId, other.orderId)
+                    && Objects.equals(this.uid, other.uid)
+                    && this.timestamp == other.timestamp;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(symbol, expiredVolume, price, orderId, uid, timestamp);
+        }
+
+        @Override
+        public String toString() {
+            return "IEventsHandler.ExpireEvent(symbol=" + symbol
+                    + ", expiredVolume=" + expiredVolume
+                    + ", price=" + price
+                    + ", orderId=" + orderId
+                    + ", uid=" + uid
+                    + ", timestamp=" + timestamp + ")";
         }
     }
 

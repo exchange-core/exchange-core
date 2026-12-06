@@ -104,6 +104,17 @@ public final class OrdersBucketNaive implements Comparable<OrdersBucketNaive>, W
                                IOrder activeOrder,
                                OrderBookEventsHelper helper,
                                OrdersProcessingConfiguration.SelfTradeProtectionMode stpMode) {
+        return match(volumeToCollect, activeOrder, helper, stpMode, Long.MIN_VALUE);
+    }
+
+    /**
+     * @param nowNs exchange time of the command: orders that had expired by then are removed with an EXPIRE event
+     */
+    public MatcherResult match(long volumeToCollect,
+                               IOrder activeOrder,
+                               OrderBookEventsHelper helper,
+                               OrdersProcessingConfiguration.SelfTradeProtectionMode stpMode,
+                               long nowNs) {
 
 //        log.debug("---- match: {}", volumeToCollect);
 
@@ -124,6 +135,22 @@ public final class OrdersBucketNaive implements Comparable<OrdersBucketNaive>, W
         while (iterator.hasNext() && volumeToCollect > 0) {
             final Map.Entry<UUID, Order> next = iterator.next();
             final Order order = next.getValue();
+
+            if (IOrder.isExpired(order.expireAt, nowNs)) {
+                // expired: cancel it before the self-trade check
+                final long unmatched = order.size - order.filled;
+                totalVolume -= unmatched;
+                final MatcherTradeEvent expireEvent = helper.sendExpireEvent(order, unmatched);
+                if (eventsTail == null) {
+                    eventsHead = expireEvent;
+                } else {
+                    eventsTail.nextEvent = expireEvent;
+                }
+                eventsTail = expireEvent;
+                ordersToRemove.add(order.getOrderId());
+                iterator.remove();
+                continue;
+            }
 
             if (stpMode == OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST
                     && order.uidHi == takerUidHi && order.uidLo == takerUidLo) {
