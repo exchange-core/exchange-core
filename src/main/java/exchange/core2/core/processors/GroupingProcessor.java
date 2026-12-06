@@ -25,6 +25,7 @@ import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.pipeline.CommandClock;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -48,6 +49,9 @@ public final class GroupingProcessor implements EventProcessor {
 
     private final SharedPool sharedPool;
 
+    // the first stage after publication, before journaling and risk: assigns the exchange time
+    private final CommandClock commandClock;
+
     private final int msgsInGroupLimit;
     private final long maxGroupDurationNs;
 
@@ -67,6 +71,7 @@ public final class GroupingProcessor implements EventProcessor {
         this.msgsInGroupLimit = perfCfg.getMsgsInGroupLimit();
         this.maxGroupDurationNs = perfCfg.getMaxGroupDurationNs();
         this.sharedPool = sharedPool;
+        this.commandClock = new CommandClock(perfCfg.getEpochNanoClock());
     }
 
     @Override
@@ -139,6 +144,7 @@ public final class GroupingProcessor implements EventProcessor {
                 long availableSequence = waitSpinningHelper.tryWaitFor(nextSequence);
 
                 if (nextSequence <= availableSequence) {
+                    final long clockNs = commandClock.read();
                     while (nextSequence <= availableSequence) {
 
                         final OrderCommand cmd = ringBuffer.get(nextSequence);
@@ -149,6 +155,8 @@ public final class GroupingProcessor implements EventProcessor {
                             groupingEnabled = cmd.orderIdLo == 1;
                             cmd.resultCode = CommandResultCode.SUCCESS;
                         }
+
+                        commandClock.stamp(cmd, clockNs, groupingEnabled);
 
                         if (!groupingEnabled) {
                             // TODO pooling

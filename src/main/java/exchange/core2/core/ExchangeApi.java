@@ -292,7 +292,6 @@ public final class ExchangeApi {
                     data,
                     data.getBinaryCommandTypeCode(),
                     (int) System.nanoTime(), // can be any value because sequence is used for result identification, not transferId
-                    0L,
                     seq -> {
                         registeredSeq[0] = seq;
                         registerPromise(seq, orderCommand -> future.complete(orderCommand.resultCode), future);
@@ -365,7 +364,6 @@ public final class ExchangeApi {
                 apiCmd.data,
                 apiCmd.data.getBinaryCommandTypeCode(),
                 apiCmd.transferId,
-                apiCmd.timestamp,
                 endSeqConsumer);
     }
 
@@ -375,7 +373,6 @@ public final class ExchangeApi {
                 apiCmd.query,
                 apiCmd.query.getReportTypeCode(),
                 apiCmd.transferId,
-                apiCmd.timestamp,
                 endSeqConsumer);
     }
 
@@ -383,7 +380,6 @@ public final class ExchangeApi {
                                    final WriteBytesMarshallable data,
                                    final int dataTypeCode,
                                    final int transferId,
-                                   final long timestamp,
                                    final LongConsumer endSeqConsumer) {
 
         final net.openhft.chronicle.bytes.NativeBytes<Void> serializedBytes =
@@ -414,7 +410,7 @@ public final class ExchangeApi {
                 isLastFragment = true;
             }
 
-            publishBinaryMessageFragment(cmdType, transferId, timestamp, endSeqConsumer, longsArrayData, fragmentSize, offset, isLastFragment);
+            publishBinaryMessageFragment(cmdType, transferId, endSeqConsumer, longsArrayData, fragmentSize, offset, isLastFragment);
 
             offset += batchSize;
 
@@ -424,7 +420,6 @@ public final class ExchangeApi {
 
     private void publishBinaryMessageFragment(OrderCommandType cmdType,
                                               int transferId,
-                                              long timestamp,
                                               LongConsumer endSeqConsumer,
                                               long[] longsArrayData,
                                               int fragmentSize,
@@ -447,7 +442,7 @@ public final class ExchangeApi {
                     cmd.uidHi = longsArrayData[ptr + 4];
                     cmd.uidLo = longsArrayData[ptr + 5];
 
-                    cmd.timestamp = timestamp;
+                    cmd.timestamp = 0L;
                     cmd.resultCode = CommandResultCode.NEW;
                 },
                 isLastFragment ? (lowSeq, highSeq) -> endSeqConsumer.accept(highSeq) : null);
@@ -467,7 +462,7 @@ public final class ExchangeApi {
                     cmd.uidHi = 0;
                     cmd.uidLo = 0;
                     cmd.price = 0;
-                    cmd.timestamp = api.timestamp;
+                    cmd.timestamp = 0L;
                     cmd.resultCode = CommandResultCode.NEW;
                 },
                 seqConsumer);
@@ -480,7 +475,7 @@ public final class ExchangeApi {
         cmd.reserveBidPrice = api.reservePrice;
         cmd.size = api.size;
         cmd.setOrderId(api.orderId);
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.action = api.action;
         cmd.orderType = api.orderType;
         cmd.symbol = api.symbol;
@@ -497,7 +492,7 @@ public final class ExchangeApi {
         cmd.setOrderId(api.orderId);
         cmd.symbol = api.symbol;
         cmd.setUid(api.uid);
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
@@ -506,7 +501,7 @@ public final class ExchangeApi {
         cmd.setOrderId(api.orderId);
         cmd.symbol = api.symbol;
         cmd.setUid(api.uid);
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
@@ -516,7 +511,7 @@ public final class ExchangeApi {
         cmd.symbol = api.symbol;
         cmd.setUid(api.uid);
         cmd.size = api.reduceSize;
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
@@ -524,35 +519,35 @@ public final class ExchangeApi {
         cmd.command = OrderCommandType.ORDER_BOOK_REQUEST;
         cmd.symbol = api.symbol;
         cmd.size = api.size;
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
     private static final CommandTranslator<ApiAddUser> ADD_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.ADD_USER;
         cmd.setUid(api.uid);
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
     private static final CommandTranslator<ApiSuspendUser> SUSPEND_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.SUSPEND_USER;
         cmd.setUid(api.uid);
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
     private static final CommandTranslator<ApiRemoveUser> REMOVE_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.REMOVE_USER;
         cmd.setUid(api.uid);
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
     private static final CommandTranslator<ApiResumeUser> RESUME_USER_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.RESUME_USER;
         cmd.setUid(api.uid);
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
@@ -563,19 +558,19 @@ public final class ExchangeApi {
         cmd.setUid(api.uid);
         cmd.price = api.amount;
         cmd.orderType = OrderType.of(api.adjustmentType.getCode());
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
     private static final CommandTranslator<ApiReset> RESET_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.RESET;
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
     private static final CommandTranslator<ApiNop> NOP_TRANSLATOR = (cmd, api) -> {
         cmd.command = OrderCommandType.NOP;
-        cmd.timestamp = api.timestamp;
+        cmd.timestamp = 0L;
         cmd.resultCode = CommandResultCode.NEW;
     };
 
@@ -605,7 +600,7 @@ public final class ExchangeApi {
             cmd.orderIdLo = -1;
             cmd.symbol = -1;
             cmd.setUid(userId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.resultCode = CommandResultCode.NEW;
 
             registerCallback(seq, callback);
@@ -619,7 +614,7 @@ public final class ExchangeApi {
             cmd.orderIdLo = -1;
             cmd.symbol = -1;
             cmd.setUid(userId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.resultCode = CommandResultCode.NEW;
 
             registerCallback(seq, callback);
@@ -633,7 +628,7 @@ public final class ExchangeApi {
             cmd.orderIdLo = -1;
             cmd.symbol = -1;
             cmd.setUid(userId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.resultCode = CommandResultCode.NEW;
 
             registerCallback(seq, callback);
@@ -647,7 +642,7 @@ public final class ExchangeApi {
             cmd.orderIdLo = -1;
             cmd.symbol = -1;
             cmd.setUid(userId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.resultCode = CommandResultCode.NEW;
 
             registerCallback(seq, callback);
@@ -741,7 +736,7 @@ public final class ExchangeApi {
             cmd.price = longAmount;
             cmd.orderType = OrderType.of(adjustmentType.getCode());
             cmd.size = 0;
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.resultCode = CommandResultCode.NEW;
 
             registerCallback(seq, callback);
@@ -785,7 +780,7 @@ public final class ExchangeApi {
             cmd.uidHi = -1;
             cmd.uidLo = -1;
             cmd.size = depth;
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.resultCode = CommandResultCode.NEW;
 
             registerCallback(seq, callback);
@@ -806,7 +801,7 @@ public final class ExchangeApi {
                 cmd.uidHi = -1;
                 cmd.uidLo = -1;
                 cmd.size = depth;
-                cmd.timestamp = System.currentTimeMillis();
+                cmd.timestamp = 0L;
                 cmd.resultCode = CommandResultCode.NEW;
 
                 registeredSeq[0] = seq;
@@ -848,7 +843,7 @@ public final class ExchangeApi {
             cmd.reserveBidPrice = reservedBidPrice;
             cmd.size = size;
             cmd.setOrderId(orderId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.action = action;
             cmd.orderType = orderType;
             cmd.symbol = symbol;
@@ -920,7 +915,7 @@ public final class ExchangeApi {
 
             cmd.price = price;
             cmd.setOrderId(orderId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.symbol = symbol;
             cmd.setUid(uid);
 
@@ -965,7 +960,7 @@ public final class ExchangeApi {
             cmd.resultCode = CommandResultCode.NEW;
 
             cmd.setOrderId(orderId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.symbol = symbol;
             cmd.setUid(uid);
 
@@ -1011,7 +1006,7 @@ public final class ExchangeApi {
 
             cmd.size = reduceSize;
             cmd.setOrderId(orderId);
-            cmd.timestamp = System.currentTimeMillis();
+            cmd.timestamp = 0L;
             cmd.symbol = symbol;
             cmd.setUid(uid);
 

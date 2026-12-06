@@ -83,8 +83,14 @@ public class LatencyTestsModule {
 
                     final CountDownLatch latchBenchmark = new CountDownLatch(genResult.getBenchmarkCommandsSize());
 
+                    // The exchange assigns cmd.timestamp, so the planned send times are kept here, by command index:
+                    // results arrive in the order of submission.
+                    final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
+                    final long[] plannedNs = new long[benchmarkCommands.size()];
+                    final MutableInteger received = new MutableInteger(0);
+
                     container.setConsumer((cmd, seq) -> {
-                        final long latency = System.nanoTime() - cmd.timestamp;
+                        final long latency = System.nanoTime() - plannedNs[received.value++];
                         hdrRecorder.recordValue(Math.min(latency, Integer.MAX_VALUE));
                         latchBenchmark.countDown();
                     });
@@ -94,12 +100,12 @@ public class LatencyTestsModule {
 
                     long plannedTimestamp = System.nanoTime();
 
-                    for (ApiCommand cmd : genResult.getApiCommandsBenchmark().join()) {
+                    for (int i = 0; i < plannedNs.length; i++) {
                         while (System.nanoTime() < plannedTimestamp) {
                             // spin until its time to send next command
                         }
-                        cmd.timestamp = plannedTimestamp;
-                        api.submitCommand(cmd);
+                        plannedNs[i] = plannedTimestamp;
+                        api.submitCommand(benchmarkCommands.get(i));
                         plannedTimestamp += nanosPerCmd;
                     }
 
@@ -177,16 +183,18 @@ public class LatencyTestsModule {
                     final List<ApiCommand> apiCommandsBenchmark = genResult.getApiCommandsBenchmark().join();
                     final int[] latencies = new int[apiCommandsBenchmark.size()];
                     final int[] matcherEvents = new int[apiCommandsBenchmark.size()];
+                    // send times by command index; the exchange assigns cmd.timestamp
+                    final long[] submittedNs = new long[apiCommandsBenchmark.size()];
                     MutableInteger counter = new MutableInteger(0);
 
                     final AtomicLong orderProgressCounter = new AtomicLong(0);
                     container.setConsumer((cmd, seq) -> {
 
-                        orderProgressCounter.lazySet(cmd.timestamp);
-
-                        final long latency = System.nanoTime() - cmd.timestamp;
-                        long lat = Math.min(latency, Integer.MAX_VALUE);
                         int i = counter.value++;
+                        orderProgressCounter.lazySet(i + 1);
+
+                        final long latency = System.nanoTime() - submittedNs[i];
+                        long lat = Math.min(latency, Integer.MAX_VALUE);
 
                         latencies[i] = (int) lat;
 
@@ -202,11 +210,10 @@ public class LatencyTestsModule {
                         }
                     });
 
-                    for (ApiCommand cmd : apiCommandsBenchmark) {
-                        long t = System.nanoTime();
-                        cmd.timestamp = t;
-                        api.submitCommand(cmd);
-                        while (orderProgressCounter.get() != t) {
+                    for (int i = 0; i < submittedNs.length; i++) {
+                        submittedNs[i] = System.nanoTime();
+                        api.submitCommand(apiCommandsBenchmark.get(i));
+                        while (orderProgressCounter.get() != i + 1) {
                             // spin until command is processed
                         }
                     }
@@ -340,17 +347,23 @@ public class LatencyTestsModule {
 
                     final MutableLong nextHiccupAcceptTimestampNs = new MutableLong(0);
 
+                    // planned send times by command index; the exchange assigns cmd.timestamp
+                    final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
+                    final long[] plannedNs = new long[benchmarkCommands.size()];
+                    final MutableInteger received = new MutableInteger(0);
+
                     container.setConsumer((cmd, seq) -> {
+                        final long sentNs = plannedNs[received.value++];
                         long now = System.nanoTime();
                         // skip other messages in delayed group
                         if (now < nextHiccupAcceptTimestampNs.value) {
                             return;
                         }
-                        long diffNs = now - cmd.timestamp;
+                        long diffNs = now - sentNs;
                         // register hiccup timestamps
                         if (diffNs > hiccupThresholdNs) {
-                            hiccupTimestampsNs.put(cmd.timestamp, diffNs);
-                            nextHiccupAcceptTimestampNs.value = cmd.timestamp + diffNs;
+                            hiccupTimestampsNs.put(sentNs, diffNs);
+                            nextHiccupAcceptTimestampNs.value = sentNs + diffNs;
                         }
                         latchBenchmark.countDown();
                     });
@@ -361,12 +374,12 @@ public class LatencyTestsModule {
 
                     long plannedTimestamp = System.nanoTime();
 
-                    for (final ApiCommand cmd : genResult.getApiCommandsBenchmark().join()) {
+                    for (int i = 0; i < plannedNs.length; i++) {
                         // spin until its time to send next command
                         while (System.nanoTime() < plannedTimestamp) ;
 
-                        cmd.timestamp = plannedTimestamp;
-                        api.submitCommand(cmd);
+                        plannedNs[i] = plannedTimestamp;
+                        api.submitCommand(benchmarkCommands.get(i));
                         plannedTimestamp += nanosPerCmd;
                     }
 

@@ -16,5 +16,9 @@
 package exchange.core2.core.common.api;
 
 public abstract class ApiCommand {
+    /**
+     * Ignored on submission: the exchange assigns the time of a command (nanoseconds since the Unix epoch, see
+     * {@link exchange.core2.core.pipeline.CommandClock}). A result written back into the command carries that time.
+     */
     public long timestamp;
 }

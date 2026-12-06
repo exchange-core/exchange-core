@@ -107,6 +107,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     private final int logicalRingBufferSize;
     private final Revelator revelator;
     private final CommandGrouper commandGrouper;
+    // assigns the exchange time before the frame is written, guarded by publishLock
+    private final CommandClock commandClock;
 
     // Single-producer ingress state guarded by publishLock
     private final ReentrantLock publishLock = new ReentrantLock();
@@ -171,6 +173,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 perfCfg.getMaxGroupDurationNs(),
                 System::nanoTime,
                 () -> afterMeFence.getOpaque() / OrderCommandFrame.FRAME_LONGS);
+        this.commandClock = new CommandClock(perfCfg.getEpochNanoClock());
     }
 
     @SuppressWarnings("unchecked")
@@ -381,7 +384,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 OrderCommandFrame.resetCommand(stagingCmd);
                 translator.accept(stagingCmd, seq);
                 writing = true;
-                revelator.publish(appendFrame(stagingCmd, seq, commandGrouper.nowNs()));
+                revelator.publish(appendFrame(stagingCmd, seq, commandGrouper.nowNs(), commandClock.read()));
                 if (deferredCommands != null) {
                     publishDeferred(seq + 1);
                 }
@@ -418,13 +421,14 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     beforePublish.accept(lowSeq, endSeq - 1);
                 }
                 final long nowNs = commandGrouper.nowNs();
+                final long clockNs = commandClock.read();
                 long lastEnd = -1L;
                 for (int i = 0; i < count; i++) {
                     final long seq = lowSeq + i;
                     OrderCommandFrame.resetCommand(stagingCmd);
                     translator.translate(stagingCmd, seq, i);
                     writing = true;
-                    lastEnd = appendFrame(stagingCmd, seq, nowNs);
+                    lastEnd = appendFrame(stagingCmd, seq, nowNs, clockNs);
                 }
                 revelator.publish(lastEnd);
                 if (deferredCommands != null) {
@@ -439,8 +443,10 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
     }
 
-    private long appendFrame(final OrderCommand cmd, final long seq, final long nowNs) {
+    private long appendFrame(final OrderCommand cmd, final long seq, final long nowNs, final long clockNs) {
         commandGrouper.group(cmd, nowNs);
+        // after group(): a GROUPING_CONTROL command applies to itself, as in GroupingProcessor
+        commandClock.stamp(cmd, clockNs, commandGrouper.isGroupingEnabled());
         final long payload = revelator.claimSingleMessage(
                 OrderCommandFrame.PAYLOAD_LONGS, cmd.timestamp, seq & CORRELATION_MASK, OrderCommandFrame.MSG_TYPE);
         OrderCommandFrame.encode(revelator, payload, cmd);
@@ -478,8 +484,9 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
     private void publishDeferred(long seq) {
         final long nowNs = commandGrouper.nowNs();
+        final long clockNs = commandClock.read();
         for (final OrderCommand cmd : deferredCommands) {
-            revelator.publish(appendFrame(cmd, seq++, nowNs));
+            revelator.publish(appendFrame(cmd, seq++, nowNs, clockNs));
         }
         deferredCommands = null;
     }
