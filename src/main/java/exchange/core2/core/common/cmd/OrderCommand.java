@@ -56,6 +56,7 @@ public class OrderCommand implements IOrder {
     public long uidHi;
     public long uidLo;
 
+    // exchange time, nanoseconds since the Unix epoch: assigned by CommandClock before journaling, never decreasing
     public long timestamp;
 
     public int userCookie;

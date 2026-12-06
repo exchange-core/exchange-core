@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Timeout;
 
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static exchange.core2.core.common.MatcherEventType.TRADE;
@@ -101,11 +102,13 @@ class FullAsyncResponseIntegrationTest {
     @Timeout(10)
     void fullResponseSurvivesRingBufferReuse() throws Exception {
         final int ringSize = 32;
+        final AtomicLong exchangeClock = new AtomicLong(1_000L);
         final PerformanceConfiguration configuration = PerformanceConfiguration.baseBuilder()
                 .ringBufferSize(ringSize)
                 .msgsInGroupLimit(4)
                 .orderBookFactory(OrderBookDirectImpl::new)
                 .sendL2ForEveryCmd(true)
+                .epochNanoClock(exchangeClock::get)
                 .build();
 
         try (ExchangeTestContainer container = ExchangeTestContainer.create(configuration)) {
@@ -122,7 +125,8 @@ class FullAsyncResponseIntegrationTest {
                     .symbol(SYMBOL_EXCHANGE).uid(UID_2).action(BID).orderType(IOC)
                     .orderId(TestConstants.orderIdOf(201)).price(1700).reservePrice(1800).size(3).userCookie(42)
                     .build();
-            taker.timestamp = 123_456;
+            final long takerTime = 123_456L;
+            exchangeClock.set(takerTime);
             final AtomicReference<MatcherTradeEvent> engineTrades = new AtomicReference<>();
             final AtomicReference<L2MarketData> engineBook = new AtomicReference<>();
             container.setConsumer((cmd, seq) -> {
@@ -133,6 +137,8 @@ class FullAsyncResponseIntegrationTest {
             });
             final OrderCommand response = api.submitCommandAsyncFullResponse(taker).get(3, SECONDS);
 
+            // the commands that reuse the ring slots get a later time
+            exchangeClock.set(999_999L);
             final ApiNop nop = ApiNop.builder().build();
             for (int i = 0; i < ringSize; i++) {
                 assertEquals(SUCCESS, api.submitCommandAsync(nop).get(3, SECONDS));
@@ -141,7 +147,7 @@ class FullAsyncResponseIntegrationTest {
             assertEquals(PLACE_ORDER, response.command);
             assertEquals(SUCCESS, response.resultCode);
             assertEquals(taker.orderId, response.getOrderId());
-            assertEquals(taker.timestamp, response.timestamp);
+            assertEquals(takerTime, response.timestamp);
             assertEquals(taker.userCookie, response.userCookie);
             assertEquals(taker.reservePrice, response.reserveBidPrice);
 

@@ -19,11 +19,13 @@ import exchange.core2.core.common.CoreWaitStrategy;
 import exchange.core2.core.orderbook.IOrderBook;
 import exchange.core2.core.orderbook.OrderBookDirectImpl;
 import exchange.core2.core.orderbook.OrderBookNaiveImpl;
+import exchange.core2.core.pipeline.CommandClock;
 import exchange.core2.core.utils.AffinityThreadFactory;
 import net.jpountz.lz4.LZ4Compressor;
 import net.jpountz.lz4.LZ4Factory;
 
 import java.util.concurrent.ThreadFactory;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -103,6 +105,11 @@ public final class PerformanceConfiguration {
     private final Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory;
 
     /*
+     * Source of the exchange time of commands, nanoseconds since the Unix epoch (see CommandClock)
+     */
+    private final LongSupplier epochNanoClock;
+
+    /*
      * Messaging pipeline backend
      */
     private final PipelineType pipelineType;
@@ -122,6 +129,7 @@ public final class PerformanceConfiguration {
                 ", orderBookFactory=" + (orderBookFactory == null ? null : orderBookFactory.getClass().getSimpleName()) +
                 ", binaryCommandsLz4CompressorFactory=" + (binaryCommandsLz4CompressorFactory == null ? null : binaryCommandsLz4CompressorFactory.getClass().getSimpleName()) +
                 ", pipelineType=" + pipelineType +
+                ", epochNanoClock=" + (epochNanoClock == null ? null : epochNanoClock.getClass().getSimpleName()) +
                 '}';
     }
 
@@ -215,6 +223,36 @@ public final class PerformanceConfiguration {
             IOrderBook.OrderBookFactory orderBookFactory,
             Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory,
             PipelineType pipelineType) {
+        this(
+                ringBufferSize,
+                matchingEnginesNum,
+                riskEnginesNum,
+                msgsInGroupLimit,
+                maxGroupDurationNs,
+                sendL2ForEveryCmd,
+                l2RefreshDepth,
+                threadFactory,
+                waitStrategy,
+                orderBookFactory,
+                binaryCommandsLz4CompressorFactory,
+                pipelineType,
+                null);
+    }
+
+    public PerformanceConfiguration(
+            int ringBufferSize,
+            int matchingEnginesNum,
+            int riskEnginesNum,
+            int msgsInGroupLimit,
+            int maxGroupDurationNs,
+            boolean sendL2ForEveryCmd,
+            int l2RefreshDepth,
+            ThreadFactory threadFactory,
+            CoreWaitStrategy waitStrategy,
+            IOrderBook.OrderBookFactory orderBookFactory,
+            Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory,
+            PipelineType pipelineType,
+            LongSupplier epochNanoClock) {
         this.ringBufferSize = ringBufferSize;
         this.matchingEnginesNum = matchingEnginesNum;
         this.riskEnginesNum = riskEnginesNum;
@@ -227,6 +265,7 @@ public final class PerformanceConfiguration {
         this.orderBookFactory = orderBookFactory;
         this.binaryCommandsLz4CompressorFactory = binaryCommandsLz4CompressorFactory;
         this.pipelineType = pipelineType != null ? pipelineType : PipelineType.defaultFromSystemProperty();
+        this.epochNanoClock = epochNanoClock;
     }
 
     public static PerformanceConfigurationBuilder builder() {
@@ -281,6 +320,14 @@ public final class PerformanceConfiguration {
         return this.pipelineType;
     }
 
+    /**
+     * @return the configured clock of nanoseconds since the Unix epoch, or a new {@link CommandClock#offsetEpochNanoClock()}
+     * when none is configured
+     */
+    public LongSupplier getEpochNanoClock() {
+        return this.epochNanoClock != null ? this.epochNanoClock : CommandClock.offsetEpochNanoClock();
+    }
+
     public static class PerformanceConfigurationBuilder {
         private int ringBufferSize;
         private int matchingEnginesNum;
@@ -294,6 +341,7 @@ public final class PerformanceConfiguration {
         private IOrderBook.OrderBookFactory orderBookFactory;
         private Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory;
         private PipelineType pipelineType;
+        private LongSupplier epochNanoClock;
 
         PerformanceConfigurationBuilder() {
         }
@@ -358,6 +406,15 @@ public final class PerformanceConfiguration {
             return this;
         }
 
+        /**
+         * @param epochNanoClock nanoseconds since the Unix epoch, read where commands get their exchange time;
+         *                       null for {@link CommandClock#offsetEpochNanoClock()}
+         */
+        public PerformanceConfigurationBuilder epochNanoClock(LongSupplier epochNanoClock) {
+            this.epochNanoClock = epochNanoClock;
+            return this;
+        }
+
         public PerformanceConfiguration build() {
             return new PerformanceConfiguration(
                     this.ringBufferSize,
@@ -371,7 +428,8 @@ public final class PerformanceConfiguration {
                     this.waitStrategy,
                     this.orderBookFactory,
                     this.binaryCommandsLz4CompressorFactory,
-                    this.pipelineType);
+                    this.pipelineType,
+                    this.epochNanoClock);
         }
 
         @Override
@@ -387,7 +445,8 @@ public final class PerformanceConfiguration {
                     + ", waitStrategy=" + this.waitStrategy
                     + ", orderBookFactory=" + this.orderBookFactory
                     + ", binaryCommandsLz4CompressorFactory=" + this.binaryCommandsLz4CompressorFactory
-                    + ", pipelineType=" + this.pipelineType + ")";
+                    + ", pipelineType=" + this.pipelineType
+                    + ", epochNanoClock=" + this.epochNanoClock + ")";
         }
     }
 }
