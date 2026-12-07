@@ -42,6 +42,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.function.ToLongFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -65,9 +67,56 @@ public final class SnapshotLatencyTestsModule {
 
     private static final long DEGRADED_THRESHOLD_NS = TimeUnit.MILLISECONDS.toNanos(1);
     private static final long SEVERE_THRESHOLD_NS = TimeUnit.MILLISECONDS.toNanos(10);
-    private static final int RECOVERY_STREAK_LENGTH = 1_024;
+    static final int RECOVERY_STREAK_LENGTH = 1_024;
 
     private SnapshotLatencyTestsModule() {
+    }
+
+    static final class RecoveryTracker {
+        long delayedOver1Ms;
+        long delayedOver10Ms;
+        private int cleanStreak;
+        private long streakStartDoneNs;
+        private long recoveredDoneNs;
+        private boolean recovered;
+
+        void record(final long latencyNs, final long doneNs) {
+            if (latencyNs > DEGRADED_THRESHOLD_NS) {
+                delayedOver1Ms++;
+                if (latencyNs > SEVERE_THRESHOLD_NS) {
+                    delayedOver10Ms++;
+                }
+                if (!recovered) {
+                    cleanStreak = 0;
+                }
+            } else if (delayedOver1Ms > 0L && !recovered) {
+                if (cleanStreak == 0) {
+                    streakStartDoneNs = doneNs;
+                }
+                if (++cleanStreak >= RECOVERY_STREAK_LENGTH) {
+                    recovered = true;
+                    recoveredDoneNs = streakStartDoneNs;
+                }
+            }
+        }
+
+        boolean isRecovered() {
+            return delayedOver1Ms == 0L || recovered;
+        }
+
+        long impactDurationNs(final long snapshotSubmitNs) {
+            if (delayedOver1Ms == 0L) {
+                return 0L;
+            }
+            return recovered ? Math.max(0L, recoveredDoneNs - snapshotSubmitNs) : -1L;
+        }
+
+        long drainAfterSnapshotNs(final long persistRiskDoneNs) {
+            if (delayedOver1Ms == 0L) {
+                return 0L;
+            }
+            return recovered ? Math.max(0L, recoveredDoneNs - persistRiskDoneNs) : -1L;
+        }
     }
 
     public record IterationMetrics(
@@ -292,13 +341,8 @@ public final class SnapshotLatencyTestsModule {
 
             final MutableInteger received = new MutableInteger(0);
             final MutableLong failedOrders = new MutableLong(0L);
-            final MutableLong delayedOver1Ms = new MutableLong(0L);
-            final MutableLong delayedOver10Ms = new MutableLong(0L);
             final MutableLong overflowCount = new MutableLong(0L);
-            final MutableInteger cleanStreak = new MutableInteger(0);
-            final MutableLong streakStartDoneNs = new MutableLong(0L);
-            final MutableLong recoveredDoneNs = new MutableLong(0L);
-            final boolean[] recovered = new boolean[1];
+            final RecoveryTracker recoveryTracker = new RecoveryTracker();
 
             container.setConsumer((cmd, seq) -> {
                 final long nowNs = System.nanoTime();
@@ -341,23 +385,7 @@ public final class SnapshotLatencyTestsModule {
                         postHist.recordValue(latencyNs);
                     }
 
-                    if (latencyNs > DEGRADED_THRESHOLD_NS) {
-                        delayedOver1Ms.value++;
-                        if (latencyNs > SEVERE_THRESHOLD_NS) {
-                            delayedOver10Ms.value++;
-                        }
-                        if (!recovered[0]) {
-                            cleanStreak.value = 0;
-                        }
-                    } else if (!recovered[0]) {
-                        if (cleanStreak.value == 0) {
-                            streakStartDoneNs.value = nowNs;
-                        }
-                        if (++cleanStreak.value >= RECOVERY_STREAK_LENGTH) {
-                            recovered[0] = true;
-                            recoveredDoneNs.value = streakStartDoneNs.value;
-                        }
-                    }
+                    recoveryTracker.record(latencyNs, nowNs);
                 }
 
                 latchBenchmark.countDown();
@@ -427,14 +455,9 @@ public final class SnapshotLatencyTestsModule {
             overallHist.add(duringHist);
             overallHist.add(postHist);
 
-            final boolean hasDegradation = delayedOver1Ms.value > 0L;
-            final boolean isRecovered = !hasDegradation || recovered[0];
-            final long impactDurationNs = !hasDegradation
-                    ? 0L
-                    : (recovered[0] ? Math.max(0L, recoveredDoneNs.value - snapshotSubmitNs.value) : -1L);
-            final long drainAfterSnapshotNs = !hasDegradation
-                    ? 0L
-                    : (recovered[0] ? Math.max(0L, recoveredDoneNs.value - persistRiskDoneNs.value) : -1L);
+            final boolean isRecovered = recoveryTracker.isRecovered();
+            final long impactDurationNs = recoveryTracker.impactDurationNs(snapshotSubmitNs.value);
+            final long drainAfterSnapshotNs = recoveryTracker.drainAfterSnapshotNs(persistRiskDoneNs.value);
 
             final double achievedMtps = totalCommands / (runDurationNs / 1_000_000_000.0) / 1_000_000.0;
 
@@ -455,8 +478,8 @@ public final class SnapshotLatencyTestsModule {
                     persistTotalExecNs,
                     meBytes,
                     reBytes,
-                    delayedOver1Ms.value,
-                    delayedOver10Ms.value,
+                    recoveryTracker.delayedOver1Ms,
+                    recoveryTracker.delayedOver10Ms,
                     overflowCount.value,
                     isRecovered,
                     impactDurationNs,
@@ -516,40 +539,64 @@ public final class SnapshotLatencyTestsModule {
                                    final PerformanceConfiguration performanceCfg,
                                    final TestDataParameters params,
                                    final boolean enableJournaling) {
+        for (String line : formatSummaryLines(results, performanceCfg, params, enableJournaling)) {
+            log.info(line);
+        }
+    }
+
+    static List<String> formatSummaryLines(final List<IterationMetrics> results,
+                                           final PerformanceConfiguration performanceCfg,
+                                           final TestDataParameters params,
+                                           final boolean enableJournaling) {
         final int n = results.size();
         final long[] snapTotal = results.stream().mapToLong(IterationMetrics::persistTotalLatencyNs).sorted().toArray();
         final long[] snapExec = results.stream().mapToLong(IterationMetrics::persistTotalExecNs).sorted().toArray();
         final long[] snapMe = results.stream().mapToLong(IterationMetrics::persistMatchingExecNs).sorted().toArray();
         final double[] snapMBs = results.stream().mapToDouble(IterationMetrics::snapshotThroughputMBs).sorted().toArray();
-        final long[] preP50 = results.stream().mapToLong(m -> m.preSnapshotHistogram().getValueAtPercentile(50.0)).sorted().toArray();
-        final long[] preP99 = results.stream().mapToLong(m -> m.preSnapshotHistogram().getValueAtPercentile(99.0)).sorted().toArray();
-        final long[] preP999 = results.stream().mapToLong(m -> m.preSnapshotHistogram().getValueAtPercentile(99.9)).sorted().toArray();
-        final long[] preP9999 = results.stream().mapToLong(m -> m.preSnapshotHistogram().getValueAtPercentile(99.99)).sorted().toArray();
-        final long[] preMax = results.stream().mapToLong(m -> m.preSnapshotHistogram().getMaxValue()).sorted().toArray();
-        final long[] duringP50 = results.stream().mapToLong(m -> m.duringCount() > 0 ? m.duringSnapshotHistogram().getValueAtPercentile(50.0) : 0L).sorted().toArray();
-        final long[] duringP99 = results.stream().mapToLong(m -> m.duringCount() > 0 ? m.duringSnapshotHistogram().getValueAtPercentile(99.0) : 0L).sorted().toArray();
-        final long[] duringP999 = results.stream().mapToLong(m -> m.duringCount() > 0 ? m.duringSnapshotHistogram().getValueAtPercentile(99.9) : 0L).sorted().toArray();
-        final long[] duringP9999 = results.stream().mapToLong(m -> m.duringCount() > 0 ? m.duringSnapshotHistogram().getValueAtPercentile(99.99) : 0L).sorted().toArray();
-        final long[] duringMax = results.stream().mapToLong(m -> m.duringCount() > 0 ? m.duringSnapshotHistogram().getMaxValue() : 0L).sorted().toArray();
-        final long[] postP50 = results.stream().mapToLong(m -> m.postCount() > 0 ? m.postSnapshotHistogram().getValueAtPercentile(50.0) : 0L).sorted().toArray();
-        final long[] postP99 = results.stream().mapToLong(m -> m.postCount() > 0 ? m.postSnapshotHistogram().getValueAtPercentile(99.0) : 0L).sorted().toArray();
-        final long[] postMax = results.stream().mapToLong(m -> m.postCount() > 0 ? m.postSnapshotHistogram().getMaxValue() : 0L).sorted().toArray();
-        final long[] overallP50 = results.stream().mapToLong(m -> m.overallHistogram().getValueAtPercentile(50.0)).sorted().toArray();
-        final long[] overallP99 = results.stream().mapToLong(m -> m.overallHistogram().getValueAtPercentile(99.0)).sorted().toArray();
-        final long[] overallP9999 = results.stream().mapToLong(m -> m.overallHistogram().getValueAtPercentile(99.99)).sorted().toArray();
-        final long[] overallMax = results.stream().mapToLong(m -> m.overallHistogram().getMaxValue()).sorted().toArray();
+
+        final Predicate<IterationMetrics> hasPre = m -> m.preCount() > 0L;
+        final Predicate<IterationMetrics> hasDuring = m -> m.duringCount() > 0L;
+        final Predicate<IterationMetrics> hasPost = m -> m.postCount() > 0L;
+        final Predicate<IterationMetrics> hasOverall = m -> m.overallHistogram().getTotalCount() > 0L;
+
+        final long[] preP50 = sortedFilteredValues(results, hasPre, m -> m.preSnapshotHistogram().getValueAtPercentile(50.0));
+        final long[] preP99 = sortedFilteredValues(results, hasPre, m -> m.preSnapshotHistogram().getValueAtPercentile(99.0));
+        final long[] preP999 = sortedFilteredValues(results, hasPre, m -> m.preSnapshotHistogram().getValueAtPercentile(99.9));
+        final long[] preP9999 = sortedFilteredValues(results, hasPre, m -> m.preSnapshotHistogram().getValueAtPercentile(99.99));
+        final long[] preMax = sortedFilteredValues(results, hasPre, m -> m.preSnapshotHistogram().getMaxValue());
+
+        final long[] duringP50 = sortedFilteredValues(results, hasDuring, m -> m.duringSnapshotHistogram().getValueAtPercentile(50.0));
+        final long[] duringP99 = sortedFilteredValues(results, hasDuring, m -> m.duringSnapshotHistogram().getValueAtPercentile(99.0));
+        final long[] duringP999 = sortedFilteredValues(results, hasDuring, m -> m.duringSnapshotHistogram().getValueAtPercentile(99.9));
+        final long[] duringP9999 = sortedFilteredValues(results, hasDuring, m -> m.duringSnapshotHistogram().getValueAtPercentile(99.99));
+        final long[] duringMax = sortedFilteredValues(results, hasDuring, m -> m.duringSnapshotHistogram().getMaxValue());
+
+        final long[] postP50 = sortedFilteredValues(results, hasPost, m -> m.postSnapshotHistogram().getValueAtPercentile(50.0));
+        final long[] postP99 = sortedFilteredValues(results, hasPost, m -> m.postSnapshotHistogram().getValueAtPercentile(99.0));
+        final long[] postMax = sortedFilteredValues(results, hasPost, m -> m.postSnapshotHistogram().getMaxValue());
+
+        final long[] overallP50 = sortedFilteredValues(results, hasOverall, m -> m.overallHistogram().getValueAtPercentile(50.0));
+        final long[] overallP99 = sortedFilteredValues(results, hasOverall, m -> m.overallHistogram().getValueAtPercentile(99.0));
+        final long[] overallP9999 = sortedFilteredValues(results, hasOverall, m -> m.overallHistogram().getValueAtPercentile(99.99));
+        final long[] overallMax = sortedFilteredValues(results, hasOverall, m -> m.overallHistogram().getMaxValue());
+
         final long[] delayed1Ms = results.stream().mapToLong(IterationMetrics::delayedOver1Ms).sorted().toArray();
         final long[] delayed10Ms = results.stream().mapToLong(IterationMetrics::delayedOver10Ms).sorted().toArray();
         final long[] impactNs = results.stream().filter(IterationMetrics::recovered).mapToLong(IterationMetrics::impactDurationNs).sorted().toArray();
         final long[] drainNs = results.stream().filter(IterationMetrics::recovered).mapToLong(IterationMetrics::drainAfterSnapshotNs).sorted().toArray();
 
-        final long medPreP99 = median(preP99);
-        final long medDuringP99 = median(duringP99);
-        final long medPreMax = median(preMax);
-        final long medDuringMax = median(duringMax);
+        final String p99Degradation = (duringP99.length > 0 && preP99.length > 0)
+                ? "+" + LatencyTools.formatNanos(Math.max(0L, median(duringP99) - median(preP99)))
+                : "N/A";
+        final String maxDegradation = (duringMax.length > 0 && preMax.length > 0)
+                ? "+" + LatencyTools.formatNanos(Math.max(0L, median(duringMax) - median(preMax)))
+                : "N/A";
 
-        log.info("==================== SNAPSHOT LATENCY SUMMARY ({} measured iterations) ====================", n);
-        log.info("Config: pipeline={}, RE={}, ME={}, ring={}, group={}, journaling={}, symbols={}, accounts={}, targetOrders={}, targetTps={}",
+        final List<String> lines = new ArrayList<>(10);
+        lines.add(String.format(Locale.US,
+                "==================== SNAPSHOT LATENCY SUMMARY (%d measured iterations) ====================", n));
+        lines.add(String.format(Locale.US,
+                "Config: pipeline=%s, RE=%d, ME=%d, ring=%d, group=%d, journaling=%s, symbols=%d, accounts=%d, targetOrders=%d, targetTps=%d",
                 performanceCfg.getPipelineType(),
                 performanceCfg.getRiskEnginesNum(),
                 performanceCfg.getMatchingEnginesNum(),
@@ -559,48 +606,65 @@ public final class SnapshotLatencyTestsModule {
                 params.numSymbols,
                 params.numAccounts,
                 params.targetOrderBookOrdersTotal,
-                results.getFirst().targetTps());
-        log.info("Snapshot command latency: total median={} (min={}, max={}) | exec median={} (ME median={}) | speed median={} MB/s",
+                results.getFirst().targetTps()));
+        lines.add(String.format(Locale.US,
+                "Snapshot command latency: total median=%s (min=%s, max=%s) | exec median=%s (ME median=%s) | speed median=%.1f MB/s",
                 LatencyTools.formatNanos(median(snapTotal)),
                 LatencyTools.formatNanos(snapTotal[0]),
                 LatencyTools.formatNanos(snapTotal[n - 1]),
                 LatencyTools.formatNanos(median(snapExec)),
                 LatencyTools.formatNanos(median(snapMe)),
-                String.format(Locale.US, "%.1f", median(snapMBs)));
-        log.info("Pre-snapshot baseline  : p50={} p99={} p99.9={} p99.99={} max={} (median across iterations)",
-                LatencyTools.formatNanos(median(preP50)),
-                LatencyTools.formatNanos(medPreP99),
-                LatencyTools.formatNanos(median(preP999)),
-                LatencyTools.formatNanos(median(preP9999)),
-                LatencyTools.formatNanos(medPreMax));
-        log.info("During-snapshot orders : p50={} p99={} p99.9={} p99.99={} max={} (minMax={}, maxMax={})",
-                LatencyTools.formatNanos(median(duringP50)),
-                LatencyTools.formatNanos(medDuringP99),
-                LatencyTools.formatNanos(median(duringP999)),
-                LatencyTools.formatNanos(median(duringP9999)),
-                LatencyTools.formatNanos(medDuringMax),
-                LatencyTools.formatNanos(duringMax[0]),
-                LatencyTools.formatNanos(duringMax[n - 1]));
-        log.info("Post-snapshot orders   : p50={} p99={} max={}",
-                LatencyTools.formatNanos(median(postP50)),
-                LatencyTools.formatNanos(median(postP99)),
-                LatencyTools.formatNanos(median(postMax)));
-        log.info("Overall run orders     : p50={} p99={} p99.99={} max={}",
-                LatencyTools.formatNanos(median(overallP50)),
-                LatencyTools.formatNanos(median(overallP99)),
-                LatencyTools.formatNanos(median(overallP9999)),
-                LatencyTools.formatNanos(median(overallMax)));
-        log.info("Latency degradation    : during-vs-pre p99 +{}, max +{} | >1ms median={}, >10ms median={} | {}",
-                LatencyTools.formatNanos(Math.max(0L, medDuringP99 - medPreP99)),
-                LatencyTools.formatNanos(Math.max(0L, medDuringMax - medPreMax)),
+                median(snapMBs)));
+        lines.add(String.format(Locale.US,
+                "Pre-snapshot baseline  : p50=%s p99=%s p99.9=%s p99.99=%s max=%s (median across iterations)",
+                formatMedianNanos(preP50),
+                formatMedianNanos(preP99),
+                formatMedianNanos(preP999),
+                formatMedianNanos(preP9999),
+                formatMedianNanos(preMax)));
+        lines.add(String.format(Locale.US,
+                "During-snapshot orders : p50=%s p99=%s p99.9=%s p99.99=%s max=%s (minMax=%s, maxMax=%s)",
+                formatMedianNanos(duringP50),
+                formatMedianNanos(duringP99),
+                formatMedianNanos(duringP999),
+                formatMedianNanos(duringP9999),
+                formatMedianNanos(duringMax),
+                duringMax.length > 0 ? LatencyTools.formatNanos(duringMax[0]) : "N/A",
+                duringMax.length > 0 ? LatencyTools.formatNanos(duringMax[duringMax.length - 1]) : "N/A"));
+        lines.add(String.format(Locale.US,
+                "Post-snapshot orders   : p50=%s p99=%s max=%s",
+                formatMedianNanos(postP50),
+                formatMedianNanos(postP99),
+                formatMedianNanos(postMax)));
+        lines.add(String.format(Locale.US,
+                "Overall run orders     : p50=%s p99=%s p99.99=%s max=%s",
+                formatMedianNanos(overallP50),
+                formatMedianNanos(overallP99),
+                formatMedianNanos(overallP9999),
+                formatMedianNanos(overallMax)));
+        lines.add(String.format(Locale.US,
+                "Latency degradation    : during-vs-pre p99 %s, max %s | >1ms median=%d, >10ms median=%d | %s",
+                p99Degradation,
+                maxDegradation,
                 median(delayed1Ms),
                 median(delayed10Ms),
                 impactNs.length == n
                         ? String.format(Locale.US, "impactDuration median=%s (drain median=%s)",
                                 LatencyTools.formatNanos(median(impactNs)),
                                 LatencyTools.formatNanos(median(drainNs)))
-                        : String.format(Locale.US, "recovered=%d/%d iterations", impactNs.length, n));
-        log.info("==========================================================================================");
+                        : String.format(Locale.US, "recovered=%d/%d iterations", impactNs.length, n)));
+        lines.add("==========================================================================================");
+        return lines;
+    }
+
+    private static long[] sortedFilteredValues(final List<IterationMetrics> results,
+                                               final Predicate<IterationMetrics> predicate,
+                                               final ToLongFunction<IterationMetrics> extractor) {
+        return results.stream().filter(predicate).mapToLong(extractor).sorted().toArray();
+    }
+
+    private static String formatMedianNanos(final long[] sorted) {
+        return sorted.length == 0 ? "N/A" : LatencyTools.formatNanos(median(sorted));
     }
 
     private static long median(final long[] sorted) {
