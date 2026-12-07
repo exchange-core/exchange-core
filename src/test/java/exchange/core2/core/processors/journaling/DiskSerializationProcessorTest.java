@@ -34,13 +34,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DiskSerializationProcessorTest {
 
@@ -105,6 +111,115 @@ class DiskSerializationProcessorTest {
         assertEquals(TestConstants.uidOf(3), ring.get(4L).getUid());
         assertEquals(TestConstants.uidOf(4), ring.get(5L).getUid());
         assertEquals(TestConstants.uidOf(5), ring.get(6L).getUid());
+    }
+
+    // ADD_USER record: opcode, seq, timestamp, serviceFlags, eventsGroup, uid
+    private static final int ADD_USER_RECORD_LENGTH = 1 + 8 + 8 + 4 + 8 + 16;
+
+    @Test
+    void incompleteLastRecordIsNotReplayedAndRemovedOnRecovery(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeThreeUsers(journalDirectory, compressor);
+        final long completeLength = 2L * ADD_USER_RECORD_LENGTH;
+        // a write cut by a crash
+        truncate(file, completeLength + 20);
+
+        final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+        assertEquals(2L, createProcessor(journalDirectory, replay, compressor).replayJournalFull(replay, new ExchangeApi(ring, compressor)));
+        assertEquals(2L, ring.getCursor());
+        assertEquals(TestConstants.uidOf(2), ring.get(2L).getUid());
+        // reading alone does not change the file
+        assertEquals(completeLength + 20, Files.size(file));
+
+        // the recovery removes the incomplete record, because journaling goes on in the next file
+        final var restart = createProcessor(journalDirectory, replay, compressor);
+        final var restartRing = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+        restart.replayJournalFullAndThenEnableJouraling(replay, new ExchangeApi(restartRing, compressor));
+        assertEquals(completeLength, Files.size(file));
+        final long newSequence = restartRing.getCursor() + 1L;
+        restart.writeToJournal(addUser(4), newSequence, true);
+        restart.writeToJournal(shutdown(), newSequence + 1L, true);
+        assertTrue(Files.exists(journalDirectory.resolve("test_journal_0_0002.ecj")));
+
+        final var afterRestart = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+        assertEquals(3L, createProcessor(journalDirectory, replay, compressor).replayJournalFull(replay, new ExchangeApi(afterRestart, compressor)));
+        assertEquals(3L, afterRestart.getCursor());
+        assertEquals(TestConstants.uidOf(4), afterRestart.get(3L).getUid());
+    }
+
+    @Test
+    void incompleteRecordInsideTheJournalStopsReplay(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeThreeUsers(journalDirectory, compressor);
+        Files.copy(file, journalDirectory.resolve("test_journal_0_0002.ecj"));
+        truncate(file, 2L * ADD_USER_RECORD_LENGTH + 20);
+
+        final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
+        final var reader = createProcessor(journalDirectory, replay, compressor);
+        final var api = new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 16), compressor);
+        final var ex = assertThrows(IllegalStateException.class, () -> reader.replayJournalFull(replay, api));
+        assertTrue(ex.getMessage().contains("incomplete record"), ex.getMessage());
+    }
+
+    @Test
+    void compressedBlockCutAtTheEndIsIncompleteButCutCommandInsideIsCorruption(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final byte[] records = Files.readAllBytes(writeThreeUsers(journalDirectory, compressor));
+        final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
+        final Path file = journalDirectory.resolve("test_journal_0_0001.ecj");
+
+        // user 1 as a plain record, users 2 and 3 in a compressed block cut by a crash
+        final byte[] firstRecord = Arrays.copyOf(records, ADD_USER_RECORD_LENGTH);
+        final byte[] block = compressedBlock(compressor, Arrays.copyOfRange(records, ADD_USER_RECORD_LENGTH, records.length));
+        Files.write(file, concat(firstRecord, Arrays.copyOf(block, block.length - 5)));
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+        assertEquals(1L, createProcessor(journalDirectory, replay, compressor).replayJournalFull(replay, new ExchangeApi(ring, compressor)));
+        assertEquals(1L, ring.getCursor());
+
+        // a complete block holding a cut command
+        Files.write(file, compressedBlock(compressor, Arrays.copyOf(records, 2 * ADD_USER_RECORD_LENGTH + 20)));
+        final var reader = createProcessor(journalDirectory, replay, compressor);
+        final var api = new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 16), compressor);
+        final var ex = assertThrows(IllegalStateException.class, () -> reader.replayJournalFull(replay, api));
+        assertTrue(ex.getMessage().contains("compressed block"), ex.getMessage());
+    }
+
+    private static Path writeThreeUsers(Path journalDirectory, LZ4Compressor compressor) throws IOException {
+        final var writer = createProcessor(journalDirectory, InitialStateConfiguration.cleanStartJournaling("test"), compressor);
+        writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
+        writer.writeToJournal(addUser(1), 1, true);
+        writer.writeToJournal(addUser(2), 2, true);
+        writer.writeToJournal(addUser(3), 3, true);
+        writer.writeToJournal(shutdown(), 4, true);
+        final Path file = journalDirectory.resolve("test_journal_0_0001.ecj");
+        assertEquals(3L * ADD_USER_RECORD_LENGTH, Files.size(file));
+        return file;
+    }
+
+    private static byte[] compressedBlock(LZ4Compressor compressor, byte[] original) {
+        final byte[] compressed = compressor.compress(original);
+        final ByteBuffer block = ByteBuffer.allocate(9 + compressed.length);
+        block.put(OrderCommandType.RESERVED_COMPRESSED.getCode()).putInt(compressed.length).putInt(original.length).put(compressed);
+        return block.array();
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        final byte[] r = Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, r, a.length, b.length);
+        return r;
+    }
+
+    private static void truncate(Path file, long length) throws IOException {
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+            ch.truncate(length);
+        }
+    }
+
+    private static OrderCommand shutdown() {
+        final var command = new OrderCommand();
+        command.command = OrderCommandType.SHUTDOWN_SIGNAL;
+        return command;
     }
 
     private static OrderCommand addUser(long uid) {

@@ -102,7 +102,11 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private record JournalPosition(long sequenceOffset, long afterRingSequence) {}
 
-    private record ReplayResult(long lastSequence, int lastPartition) {}
+    /**
+     * @param incompleteFile   the last journal file if it ends with an incomplete record, otherwise null
+     * @param completeLength   the length of its complete records
+     */
+    private record ReplayResult(long lastSequence, int lastPartition, Path incompleteFile, long completeLength) {}
 
 //    private List<Integer> batchSizes = new ArrayList<>(100000);
 //    final SingleWriterRecorder hdrRecorderRaw = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
@@ -494,7 +498,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         if (initialCfg.getJournalTimestampNs() == 0) {
             log.debug("No need to replay journal, returning baseSeq={}", baseSeq);
 
-            return new ReplayResult(baseSeq, 0);
+            return new ReplayResult(baseSeq, 0, null, -1L);
         }
         log.debug("Replaying journal...");
 
@@ -504,7 +508,6 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
 
         final MutableLong lastSeq = new MutableLong(baseSeq);
-        // TODO refactor reading, use EOF flag
 
         int partitionCounter = 1;
         while (true) {
@@ -517,32 +520,113 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                 stream = Files.newInputStream(path);
             } catch (NoSuchFileException ex) {
                 log.debug("return lastSeq={}, file not found: {}", lastSeq, ex.getMessage());
-                return new ReplayResult(lastSeq.value, partitionCounter - 1);
+                return new ReplayResult(lastSeq.value, partitionCounter - 1, null, -1L);
             } catch (IOException ex) {
                 throw new UncheckedIOException("Could not open journal file " + path, ex);
             }
-            try (final DataInputStream dis = new DataInputStream(new BufferedInputStream(stream))) {
-                readCommands(dis, api, lastSeq, false);
+
+            final RecordCountingInputStream counter = new RecordCountingInputStream(new BufferedInputStream(stream));
+            long incompleteRecordAt = -1L;
+            try (final DataInputStream dis = new DataInputStream(counter)) {
+                readCommands(dis, api, lastSeq, counter);
+            } catch (EOFException ex) {
+                // only a record of the file itself gets here, readCommands reports a cut compressed block as corrupted
+                incompleteRecordAt = counter.recordStart;
             } catch (IOException ex) {
-                log.debug("File end reached through exception");
+                throw new UncheckedIOException("Could not read journal file " + path + " after seq " + lastSeq.value, ex);
             }
+
+            if (incompleteRecordAt >= 0) {
+                // A write cut by a crash leaves an incomplete record at the end of the last file.
+                // Anywhere else commands after it would be lost, so the recovery must not go on.
+                final Path next = resolveJournalPath(partitionCounter + 1, initialCfg.getSnapshotId());
+                if (Files.exists(next)) {
+                    throw new IllegalStateException("Journal file " + path + " has an incomplete record at byte "
+                            + incompleteRecordAt + " after seq " + lastSeq.value + ", but the journal continues in " + next);
+                }
+                log.warn("Journal file {} ends with an incomplete record at byte {}, last complete seq={}; not replayed",
+                        path, incompleteRecordAt, lastSeq.value);
+                return new ReplayResult(lastSeq.value, partitionCounter, path, incompleteRecordAt);
+            }
+
             partitionCounter++;
             log.debug("Trying next partition {}", partitionCounter);
         }
     }
 
+    /**
+     * Counts the bytes taken from the stream to know where the record being read starts.
+     */
+    private static final class RecordCountingInputStream extends FilterInputStream {
 
+        private long position;
+        private long recordStart;
+
+        RecordCountingInputStream(final InputStream in) {
+            super(in);
+        }
+
+        void markRecordStart() {
+            recordStart = position;
+        }
+
+        @Override
+        public int read() throws IOException {
+            final int b = super.read();
+            if (b >= 0) {
+                position++;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(final byte[] b, final int off, final int len) throws IOException {
+            final int n = super.read(b, off, len);
+            if (n > 0) {
+                position += n;
+            }
+            return n;
+        }
+
+        @Override
+        public long skip(final long n) throws IOException {
+            final long skipped = super.skip(n);
+            position += skipped;
+            return skipped;
+        }
+
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+    }
+
+    /**
+     * Reads commands until the end of the stream.
+     *
+     * @param counter the stream of a journal file, or null for the content of a compressed block
+     * @throws EOFException only when a record of the journal file is cut off at its end
+     */
     private void readCommands(final DataInputStream jr,
                               final ExchangeApi api,
                               final MutableLong lastSeq,
-                              boolean insideCompressedBlock) throws IOException {
+                              final RecordCountingInputStream counter) throws IOException {
 
-        while (jr.available() != 0) {
+        final boolean insideCompressedBlock = counter == null;
+
+        while (true) {
 
             boolean debug = false;
 //            boolean debug = insideCompressedBlock;
 
-            final byte cmd = jr.readByte();
+            if (counter != null) {
+                counter.markRecordStart();
+            }
+            final int firstByte = jr.read();
+            if (firstByte < 0) {
+                return;
+            }
+            final byte cmd = (byte) firstByte;
 
             if (debug) log.debug("COMPR STEP lastSeq={} ", lastSeq);
 
@@ -557,28 +641,34 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
 //                log.debug("{}->{}", size, origSize);
 
-                if (size > 1000000) {
+                if (size < 0 || size > 1000000) {
                     throw new IllegalStateException("Bad compressed block size = " + size + "(data corrupted)");
                 }
 
-                if (origSize > 1000000) {
-                    throw new IllegalStateException("Bad original block size = " + size + "(data corrupted)");
+                if (origSize < 0 || origSize > 1000000) {
+                    throw new IllegalStateException("Bad original block size = " + origSize + "(data corrupted)");
                 }
 
-                byte[] compressedArray = new byte[size];
-                int read = jr.read(compressedArray);
-                if (read < size) {
-                    throw new IOException("Can not read full block (only " + read + " bytes, not all " + size + " bytes) ");
-                }
+                // EOFException here means the block itself is cut off at the end of the file
+                final byte[] compressedArray = new byte[size];
+                jr.readFully(compressedArray);
 
 //                log.debug("Decoding block {}", origSize);
-                byte[] originalArray = lz4SafeDecompressor.decompress(compressedArray, origSize);
+                final byte[] originalArray = lz4SafeDecompressor.decompress(compressedArray, origSize);
+                if (originalArray.length != origSize) {
+                    throw new IllegalStateException("Compressed block decoded to " + originalArray.length
+                            + " bytes instead of " + origSize + " (data corrupted)");
+                }
 
                 // read compressed block recursively
                 try (final ByteArrayInputStream bis = new ByteArrayInputStream(originalArray);
                      final DataInputStream dis = new DataInputStream(bis)) {
 
-                    readCommands(dis, api, lastSeq, true);
+                    readCommands(dis, api, lastSeq, null);
+                } catch (EOFException ex) {
+                    // the whole block was read, so a command cut inside it is not a crash at the end of the file
+                    throw new IllegalStateException("Incomplete command inside a compressed block after seq "
+                            + lastSeq.value + " (data corrupted)", ex);
                 }
 
             } else {
@@ -759,6 +849,10 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     @Override
     public void replayJournalFullAndThenEnableJouraling(InitialStateConfiguration initialStateConfiguration, ExchangeApi exchangeApi) {
         final ReplayResult replay = replayJournal(initialStateConfiguration, exchangeApi);
+        if (replay.incompleteFile() != null) {
+            // Journaling goes on in a new file, which would leave the incomplete record in the middle of the journal.
+            truncateIncompleteRecord(replay.incompleteFile(), replay.completeLength());
+        }
         if (initialStateConfiguration.getJournalTimestampNs() == 0) {
             enableJournaling(replay.lastSequence(), exchangeApi);
         } else {
@@ -766,6 +860,17 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             // Replay uses new ring slots. Map the end-of-replay slot to the last persisted sequence.
             exchangeApi.groupingControl(0, 1, ringSeq ->
                     journalPosition = new JournalPosition(replay.lastSequence() - ringSeq, ringSeq));
+        }
+    }
+
+    private static void truncateIncompleteRecord(final Path file, final long completeLength) {
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+            final long size = ch.size();
+            ch.truncate(completeLength);
+            ch.force(true);
+            log.warn("Removed the incomplete record from journal file {}: {} -> {} bytes", file, size, completeLength);
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Could not remove the incomplete record from journal file " + file, ex);
         }
     }
 
