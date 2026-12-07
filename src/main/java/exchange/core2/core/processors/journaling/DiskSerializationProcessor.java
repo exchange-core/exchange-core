@@ -525,13 +525,17 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                 throw new UncheckedIOException("Could not open journal file " + path, ex);
             }
 
-            final RecordCountingInputStream counter = new RecordCountingInputStream(new BufferedInputStream(stream));
             long incompleteRecordAt = -1L;
-            try (final DataInputStream dis = new DataInputStream(counter)) {
-                readCommands(dis, api, lastSeq, counter);
-            } catch (EOFException ex) {
-                // only a record of the file itself gets here, readCommands reports a cut compressed block as corrupted
-                incompleteRecordAt = counter.recordStart;
+            // every layer is a resource, so the file is closed on any exit, including a failing wrapper constructor
+            try (stream;
+                 final RecordCountingInputStream counter = new RecordCountingInputStream(new BufferedInputStream(stream));
+                 final DataInputStream dis = new DataInputStream(counter)) {
+                try {
+                    readCommands(dis, api, lastSeq, counter);
+                } catch (EOFException ex) {
+                    // only a record of the file itself gets here, readCommands reports a cut compressed block as corrupted
+                    incompleteRecordAt = counter.recordStart;
+                }
             } catch (IOException ex) {
                 throw new UncheckedIOException("Could not read journal file " + path + " after seq " + lastSeq.value, ex);
             }
