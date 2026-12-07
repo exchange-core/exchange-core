@@ -101,12 +101,12 @@ public final class UserProfileService implements WriteBytesMarshallable, StateHa
         }
 
         // validate balance for withdrawals
-        if (amount < 0 && (userProfile.accounts.get(currency) + amount < 0)) {
+        if (amount < 0 && (userProfile.getAccountBalance(currency) + amount < 0)) {
             return CommandResultCode.USER_MGMT_ACCOUNT_BALANCE_ADJUSTMENT_NSF;
         }
 
         userProfile.adjustmentsCounter = fundingTransactionId;
-        userProfile.accounts.addAndGet(currency, amount);
+        userProfile.addAccountBalance(currency, amount);
 
         //log.debug("FUND: {}", userProfile);
         return CommandResultCode.SUCCESS;
@@ -152,7 +152,7 @@ public final class UserProfileService implements WriteBytesMarshallable, StateHa
         } else if (userProfile.anyPosition(pos -> !pos.isEmpty())) {
             return CommandResultCode.USER_MGMT_USER_NOT_SUSPENDABLE_HAS_POSITIONS;
 
-        } else if (userProfile.accounts.valuesStream().anyMatch(acc -> acc != 0)) {
+        } else if (userProfile.hasNonZeroAccount()) {
             return CommandResultCode.USER_MGMT_USER_NOT_SUSPENDABLE_NON_EMPTY_ACCOUNTS;
 
         } else {
@@ -194,7 +194,7 @@ public final class UserProfileService implements WriteBytesMarshallable, StateHa
         } else if (userProfile.anyPosition(pos -> !pos.isEmpty())) {
             return CommandResultCode.USER_MGMT_USER_NOT_REMOVABLE_HAS_POSITIONS;
 
-        } else if (userProfile.accounts.valuesStream().anyMatch(acc -> acc != 0)) {
+        } else if (userProfile.hasNonZeroAccount()) {
             return CommandResultCode.USER_MGMT_USER_NOT_REMOVABLE_NON_EMPTY_ACCOUNTS;
 
         } else {

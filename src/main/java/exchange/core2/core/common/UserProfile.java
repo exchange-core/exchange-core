@@ -15,7 +15,7 @@
  */
 package exchange.core2.core.common;
 
-import exchange.core2.collections.hashtable.IntLongHashtable;
+import exchange.core2.collections.hashtable.IntLongConsumer;
 import exchange.core2.core.utils.HashingUtils;
 import exchange.core2.core.utils.SerializationUtils;
 import net.openhft.chronicle.bytes.BytesIn;
@@ -24,12 +24,17 @@ import net.openhft.chronicle.bytes.WriteBytesMarshallable;
 import org.eclipse.collections.impl.map.mutable.primitive.IntLongHashMap;
 import org.eclipse.collections.impl.map.mutable.primitive.IntObjectHashMap;
 
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 public final class UserProfile implements WriteBytesMarshallable, StateHash {
+
+    private static final int INITIAL_ACCOUNTS_CAPACITY = 2;
+    private static final int MAX_ACCOUNTS_LENGTH = (Integer.MAX_VALUE - 8) & ~1;
 
     // user UUID: the most and the least significant bits
     public final long uidHi;
@@ -44,9 +49,10 @@ public final class UserProfile implements WriteBytesMarshallable, StateHash {
     // protects from double adjustment
     public long adjustmentsCounter;
 
-    // currency accounts
-    // currency -> balance
-    public final IntLongHashtable accounts;
+    // Currency accounts packed as consecutive (currency, balance) pairs in one flat array; null when empty.
+    // Encapsulated here so whale accounts can later switch to sorted binary search or a separate table node.
+    private long[] accounts;
+    private int accountsEnd;
 
     public UserStatus userStatus;
 
@@ -54,7 +60,6 @@ public final class UserProfile implements WriteBytesMarshallable, StateHash {
         this.uidHi = uidHi;
         this.uidLo = uidLo;
         this.adjustmentsCounter = 0L;
-        this.accounts = new IntLongHashtable(2);
         this.userStatus = userStatus;
     }
 
@@ -78,17 +83,186 @@ public final class UserProfile implements WriteBytesMarshallable, StateHash {
         // adjustmentsCounter
         this.adjustmentsCounter = bytesIn.readLong();
 
-        // account balances
-        this.accounts = SerializationUtils.readIntLongHashtable(bytesIn);
+        // account balances, same format as SerializationUtils.readIntLongHashtable
+        final int accountsCount = bytesIn.readInt();
+        if (accountsCount < 0 || accountsCount > (MAX_ACCOUNTS_LENGTH >>> 1)) {
+            throw new IllegalStateException("invalid accounts count: " + accountsCount);
+        }
+        if (accountsCount > 0) {
+            final int end = accountsCount << 1;
+            final long[] arr = new long[end];
+            for (int i = 0; i < end; i += 2) {
+                arr[i] = bytesIn.readInt();
+                arr[i + 1] = bytesIn.readLong();
+            }
+            this.accounts = arr;
+            this.accountsEnd = end;
+        }
 
         // suspended
         this.userStatus = UserStatus.of(bytesIn.readByte());
     }
 
+    /**
+     * Returns an independent deep copy of this profile (accounts array and all position records),
+     * suitable for copy-on-edit snapshot collections.
+     */
+    public UserProfile deepCopy() {
+        return deepCopy(SymbolPositionRecord::new);
+    }
+
+    /**
+     * Returns an independent deep copy of this profile, obtaining copied position records from {@code positionSupplier}
+     * (for example, an {@link exchange.core2.collections.objpool.ObjectsPool}).
+     */
+    public UserProfile deepCopy(final Supplier<SymbolPositionRecord> positionSupplier) {
+        final UserProfile copy = new UserProfile(uidHi, uidLo, userStatus);
+        copy.adjustmentsCounter = adjustmentsCounter;
+
+        final int end = accountsEnd;
+        if (end > 0) {
+            copy.accounts = Arrays.copyOf(accounts, end);
+            copy.accountsEnd = end;
+        }
+
+        final SymbolPositionRecord single = singlePosition;
+        if (single != null) {
+            final SymbolPositionRecord posCopy = positionSupplier.get();
+            posCopy.copyFrom(single);
+            copy.singlePosition = posCopy;
+        } else {
+            final IntObjectHashMap<SymbolPositionRecord> map = positionsMap;
+            if (map != null) {
+                final IntObjectHashMap<SymbolPositionRecord> mapCopy = new IntObjectHashMap<>(map.size());
+                map.forEachKeyValue((sym, pos) -> {
+                    final SymbolPositionRecord posCopy = positionSupplier.get();
+                    posCopy.copyFrom(pos);
+                    mapCopy.put(sym, posCopy);
+                });
+                copy.positionsMap = mapCopy;
+            }
+        }
+
+        return copy;
+    }
+
+    /**
+     * @return balance for the currency, or {@code 0L} if absent
+     */
+    public long getAccountBalance(final int currency) {
+        final long[] arr = accounts;
+        final int end = accountsEnd;
+        final long key = currency;
+        for (int i = 0; i < end; i += 2) {
+            if (arr[i] == key) {
+                return arr[i + 1];
+            }
+        }
+        return 0L;
+    }
+
+    /**
+     * Sets the balance for the currency, inserting it if absent.
+     */
+    public void setAccountBalance(final int currency, final long balance) {
+        final long[] arr = accounts;
+        final int end = accountsEnd;
+        final long key = currency;
+        for (int i = 0; i < end; i += 2) {
+            if (arr[i] == key) {
+                arr[i + 1] = balance;
+                return;
+            }
+        }
+        appendAccount(key, balance);
+    }
+
+    /**
+     * Adds {@code delta} to the currency balance (absent currency starts at 0) and returns the new balance.
+     */
+    public long addAccountBalance(final int currency, final long delta) {
+        final long[] arr = accounts;
+        final int end = accountsEnd;
+        final long key = currency;
+        for (int i = 0; i < end; i += 2) {
+            if (arr[i] == key) {
+                return arr[i + 1] += delta;
+            }
+        }
+        appendAccount(key, delta);
+        return delta;
+    }
+
+    private void appendAccount(final long key, final long balance) {
+        long[] arr = accounts;
+        final int end = accountsEnd;
+        if (arr == null) {
+            arr = new long[INITIAL_ACCOUNTS_CAPACITY << 1];
+            accounts = arr;
+        } else if (end == arr.length) {
+            final int newLen = (arr.length >= (MAX_ACCOUNTS_LENGTH >>> 1))
+                    ? MAX_ACCOUNTS_LENGTH
+                    : arr.length << 1;
+            if (newLen <= end) {
+                throw new IllegalStateException("accounts array capacity exceeded");
+            }
+            arr = Arrays.copyOf(arr, newLen);
+            accounts = arr;
+        }
+        arr[end] = key;
+        arr[end + 1] = balance;
+        accountsEnd = end + 2;
+    }
+
+    public int accountsCount() {
+        return accountsEnd >>> 1;
+    }
+
+    public boolean hasNonZeroAccount() {
+        final long[] arr = accounts;
+        final int end = accountsEnd;
+        for (int i = 0; i < end; i += 2) {
+            if (arr[i + 1] != 0L) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void forEachAccount(final IntLongConsumer consumer) {
+        final long[] arr = accounts;
+        final int end = accountsEnd;
+        for (int i = 0; i < end; i += 2) {
+            consumer.accept((int) arr[i], arr[i + 1]);
+        }
+    }
+
     public IntLongHashMap copyAccounts() {
-        final IntLongHashMap snapshot = new IntLongHashMap(Math.toIntExact(accounts.size()));
-        accounts.forEach(snapshot::put);
+        final int end = accountsEnd;
+        final IntLongHashMap snapshot = new IntLongHashMap(end >>> 1);
+        final long[] arr = accounts;
+        for (int i = 0; i < end; i += 2) {
+            snapshot.put((int) arr[i], arr[i + 1]);
+        }
         return snapshot;
+    }
+
+    public String accountsToString() {
+        final int end = accountsEnd;
+        if (end == 0) {
+            return "{}";
+        }
+        final StringBuilder sb = new StringBuilder(end * 8);
+        sb.append('{');
+        final long[] arr = accounts;
+        for (int i = 0; i < end; i += 2) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append((int) arr[i]).append('=').append(arr[i + 1]);
+        }
+        sb.append('}');
+        return sb.toString();
     }
 
     public SymbolPositionRecord getPositionRecordOrThrowEx(int symbol) {
@@ -207,8 +381,14 @@ public final class UserProfile implements WriteBytesMarshallable, StateHash {
         // adjustmentsCounter
         bytes.writeLong(adjustmentsCounter);
 
-        // account balances
-        SerializationUtils.marshallIntLongHashtable(accounts, bytes);
+        // account balances, same format as SerializationUtils.marshallIntLongHashtable
+        final int end = accountsEnd;
+        bytes.writeInt(end >>> 1);
+        final long[] arr = accounts;
+        for (int i = 0; i < end; i += 2) {
+            bytes.writeInt((int) arr[i]);
+            bytes.writeLong(arr[i + 1]);
+        }
 
         // suspended
         bytes.writeByte(userStatus.getCode());
@@ -225,7 +405,7 @@ public final class UserProfile implements WriteBytesMarshallable, StateHash {
         return "UserProfile{" +
                 "uid=" + uid() +
                 ", positions=" + positionsCount() +
-                ", accounts=" + accounts +
+                ", accounts=" + accountsToString() +
                 ", adjustmentsCounter=" + adjustmentsCounter +
                 ", userStatus=" + userStatus +
                 '}';
@@ -238,8 +418,19 @@ public final class UserProfile implements WriteBytesMarshallable, StateHash {
                 uidLo,
                 positionsStateHash(),
                 adjustmentsCounter,
-                copyAccounts().hashCode(),
+                accountsStateHash(),
                 userStatus.hashCode());
+    }
+
+    // same value as IntLongHashMap.hashCode() over all account balances
+    private int accountsStateHash() {
+        int result = 0;
+        final long[] arr = accounts;
+        final int end = accountsEnd;
+        for (int i = 0; i < end; i += 2) {
+            result += Integer.hashCode((int) arr[i]) ^ Long.hashCode(arr[i + 1]);
+        }
+        return result;
     }
 
     // same value as HashingUtils.stateHash(IntObjectHashMap) over all positions

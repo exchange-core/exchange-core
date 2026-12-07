@@ -326,7 +326,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
         if (checkMargin && cfgMarginTradingEnabled && amountDiff < 0) {
             final UserProfile profile = userProfileService.getUserProfile(uidHi, uidLo);
             if (profile != null && fundingTransactionId > profile.adjustmentsCounter) {
-                final long balance = profile.accounts.get(currency);
+                final long balance = profile.getAccountBalance(currency);
                 final long lockedMargin = calculateLockedMargin(profile, currency);
                 if (lockedMargin > 0 && (balance < lockedMargin || amountDiff < lockedMargin - balance)) {
                     return CommandResultCode.RISK_NSF;
@@ -476,8 +476,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
         final CommandResultCode resultCode = placeOrder(cmd, userProfile, spec);
 
         if (resultCode != CommandResultCode.VALID_FOR_MATCHING_ENGINE) {
-            log.warn("{} risk result={} uid={}: Can not place {}", cmd.getOrderId(), resultCode, userProfile.uid(), cmd);
-            log.warn("{} accounts:{}", cmd.getOrderId(), userProfile.accounts);
+            if (log.isWarnEnabled()) {
+                log.warn("{} risk result={} uid={}: Can not place {}", cmd.getOrderId(), resultCode, userProfile.uid(), cmd);
+                log.warn("{} accounts:{}", cmd.getOrderId(), userProfile.accountsToString());
+            }
             return CommandResultCode.RISK_NSF;
         }
 
@@ -578,18 +580,18 @@ public final class RiskEngine implements WriteBytesMarshallable {
         }
 
         if (logDebug) {
-            log.debug("R1 uid={} : orderHoldAmount={} vs serProfile.accounts.get({})={} + freeFuturesMargin={}",
-                    userProfile.uid(), orderHoldAmount, currency, userProfile.accounts.get(currency), freeFuturesMargin);
+            log.debug("R1 uid={} : orderHoldAmount={} vs userProfile.getAccountBalance({})={} + freeFuturesMargin={}",
+                    userProfile.uid(), orderHoldAmount, currency, userProfile.getAccountBalance(currency), freeFuturesMargin);
         }
 
-        final long balance = userProfile.accounts.get(currency);
+        final long balance = userProfile.getAccountBalance(currency);
         try {
             final long available = Math.addExact(balance, freeFuturesMargin);
             final long remaining = Math.subtractExact(balance, orderHoldAmount);
             if (available < orderHoldAmount) {
                 return CommandResultCode.RISK_NSF;
             }
-            userProfile.accounts.put(currency, remaining);
+            userProfile.setAccountBalance(currency, remaining);
             return CommandResultCode.VALID_FOR_MATCHING_ENGINE;
         } catch (ArithmeticException overflow) {
             return CommandResultCode.RISK_NSF;
@@ -651,7 +653,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
 //                newRequiredMarginForSymbol, position.currency, userProfile.accounts.get(position.currency), freeMargin);
 
         // check if current balance and margin can cover new required margin for symbol position
-        return newRequiredMarginForSymbol <= userProfile.accounts.get(position.currency) + freeMargin;
+        return newRequiredMarginForSymbol <= userProfile.getAccountBalance(position.currency) + freeMargin;
     }
 
     // free margin of a position in the currency: P&L minus the required margin, 0 for other currencies
@@ -814,7 +816,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 // update taker's position
                 final long sizeOpen = takerSpr.updatePositionForMarginTrade(takerAction, ev.size, ev.price);
                 final long fee = ((takerFee != -1) ? takerFee : spec.takerFee) * sizeOpen;
-                takerUp.accounts.addAndGet(spec.quoteCurrency, -fee);
+                takerUp.addAccountBalance(spec.quoteCurrency, -fee);
                 fees.addAndGet(spec.quoteCurrency, fee);
             } else if (ev.eventType == MatcherEventType.REJECT || ev.eventType == MatcherEventType.REDUCE) {
                 takerSpr.pendingRelease(takerAction, ev.size);
@@ -830,7 +832,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
             final SymbolPositionRecord makerSpr = maker.getPositionRecordOrThrowEx(spec.symbolId);
             long sizeOpen = makerSpr.updatePositionForMarginTrade(takerAction.opposite(), ev.size, ev.price);
             final long fee = ((makerFee != -1) ? makerFee : spec.makerFee) * sizeOpen;
-            maker.accounts.addAndGet(spec.quoteCurrency, -fee);
+            maker.addAccountBalance(spec.quoteCurrency, -fee);
             fees.addAndGet(spec.quoteCurrency, fee);
             if (makerSpr.isEmpty()) {
                 removePositionRecord(makerSpr, maker);
@@ -850,7 +852,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
         // for cancel/rejection only one party is involved
         if (takerSell) {
 
-            taker.accounts.addAndGet(spec.baseCurrency, CoreArithmeticUtils.calculateAmountAsk(ev.size, spec));
+            taker.addAccountBalance(spec.baseCurrency, CoreArithmeticUtils.calculateAmountAsk(ev.size, spec));
 
         } else {
 
@@ -858,12 +860,12 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 // the reject comes first in the chain: nothing after it means nothing traded, so release the whole budget;
                 // after a partial fill the trade handler returns the unspent budget, so here only the taker fee of the rejected lots
                 if (ev.nextEvent == null) {
-                    taker.accounts.addAndGet(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidTakerFeeForBudget(ev.size, ev.price, cmd.orderTakerFee, spec));
+                    taker.addAccountBalance(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidTakerFeeForBudget(ev.size, ev.price, cmd.orderTakerFee, spec));
                 } else {
-                    taker.accounts.addAndGet(spec.quoteCurrency, ev.size * CoreArithmeticUtils.resolveFee(cmd.orderTakerFee, spec.takerFee));
+                    taker.addAccountBalance(spec.quoteCurrency, ev.size * CoreArithmeticUtils.resolveFee(cmd.orderTakerFee, spec.takerFee));
                 }
             } else {
-                taker.accounts.addAndGet(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidHold(ev.size, ev.bidderHoldPrice, reservationFee(cmd, spec), spec));
+                taker.addAccountBalance(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidHold(ev.size, ev.bidderHoldPrice, reservationFee(cmd, spec), spec));
             }
         }
 
@@ -890,7 +892,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 if (uidForThisHandler(ev.matchedOrderUidHi, ev.matchedOrderUidLo)) {
                     final UserProfile maker = userProfileService.getUserProfileOrAddSuspended(ev.matchedOrderUidHi, ev.matchedOrderUidLo);
                     final long holdFee = CoreArithmeticUtils.bidHoldFee(ev.getMatchedOrderTakerFee(), ev.getMatchedOrderMakerFee(), spec);
-                    maker.accounts.addAndGet(quoteCurrency, CoreArithmeticUtils.calculateAmountBidHold(ev.size, ev.bidderHoldPrice, holdFee, spec));
+                    maker.addAccountBalance(quoteCurrency, CoreArithmeticUtils.calculateAmountBidHold(ev.size, ev.bidderHoldPrice, holdFee, spec));
                 }
                 ev = ev.nextEvent;
                 continue;
@@ -914,10 +916,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 final long priceDiff = ev.bidderHoldPrice - ev.price;
                 final long amountDiffToReleaseInQuoteCurrency = CoreArithmeticUtils.calculateAmountBidReleaseCorrMaker(
                         size, priceDiff, spec, ev.getMatchedOrderTakerFee(), ev.getMatchedOrderMakerFee());
-                maker.accounts.addAndGet(quoteCurrency, amountDiffToReleaseInQuoteCurrency);
+                maker.addAccountBalance(quoteCurrency, amountDiffToReleaseInQuoteCurrency);
 
                 final long gainedAmountInBaseCurrency = CoreArithmeticUtils.calculateAmountAsk(size, spec);
-                maker.accounts.addAndGet(spec.baseCurrency, gainedAmountInBaseCurrency);
+                maker.addAccountBalance(spec.baseCurrency, gainedAmountInBaseCurrency);
 
                 makerFees += CoreArithmeticUtils.resolveFee(ev.getMatchedOrderMakerFee(), spec.makerFee) * size;
             }
@@ -927,7 +929,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
         final long takerFees = CoreArithmeticUtils.resolveFee(orderTakerFee, spec.takerFee) * takerSizeForThisHandler;
 
         if (taker != null) {
-            taker.accounts.addAndGet(quoteCurrency, takerSizePriceForThisHandler * spec.quoteScaleK - takerFees);
+            taker.addAccountBalance(quoteCurrency, takerSizePriceForThisHandler * spec.quoteScaleK - takerFees);
         }
 
         if (takerSizeForThisHandler != 0 || makerFees != 0) {
@@ -955,7 +957,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 // expired selling maker: return the base currency it held
                 if (uidForThisHandler(ev.matchedOrderUidHi, ev.matchedOrderUidLo)) {
                     final UserProfile maker = userProfileService.getUserProfileOrAddSuspended(ev.matchedOrderUidHi, ev.matchedOrderUidLo);
-                    maker.accounts.addAndGet(spec.baseCurrency, CoreArithmeticUtils.calculateAmountAsk(ev.size, spec));
+                    maker.addAccountBalance(spec.baseCurrency, CoreArithmeticUtils.calculateAmountAsk(ev.size, spec));
                 }
                 ev = ev.nextEvent;
                 continue;
@@ -977,7 +979,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 final long size = ev.size;
                 final UserProfile maker = userProfileService.getUserProfileOrAddSuspended(ev.matchedOrderUidHi, ev.matchedOrderUidLo);
                 final long makerFee = CoreArithmeticUtils.resolveFee(ev.getMatchedOrderMakerFee(), spec.makerFee) * size;
-                maker.accounts.addAndGet(quoteCurrency, CoreArithmeticUtils.calculateAmountBid(size, ev.price, spec) - makerFee);
+                maker.addAccountBalance(quoteCurrency, CoreArithmeticUtils.calculateAmountBid(size, ev.price, spec) - makerFee);
                 makerFees += makerFee;
             }
             ev = ev.nextEvent;
@@ -994,9 +996,9 @@ public final class RiskEngine implements WriteBytesMarshallable {
             }
 
             final long unusedFee = reservationFee(cmd, spec) - takerFee;
-            taker.accounts.addAndGet(quoteCurrency,
+            taker.addAccountBalance(quoteCurrency,
                     (takerSizePriceHeldSum - takerSizePriceSum) * spec.quoteScaleK + unusedFee * takerSizeForThisHandler);
-            taker.accounts.addAndGet(spec.baseCurrency, takerSizeForThisHandler * spec.baseScaleK);
+            taker.addAccountBalance(spec.baseCurrency, takerSizeForThisHandler * spec.baseScaleK);
         }
 
         if (takerSizeForThisHandler != 0 || makerFees != 0) {
@@ -1005,7 +1007,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
     }
 
     private void removePositionRecord(SymbolPositionRecord record, UserProfile userProfile) {
-        userProfile.accounts.addAndGet(record.currency, record.profit);
+        userProfile.addAccountBalance(record.currency, record.profit);
         userProfile.removePosition(record.symbol);
         objectsPool.put(ObjectsPool.SYMBOL_POSITION_RECORD, record);
     }
