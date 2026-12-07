@@ -306,6 +306,28 @@ public final class SymbolPositionRecord implements WriteBytesMarshallable, State
                 '}';
     }
 
+    public void copyFrom(final SymbolPositionRecord other) {
+        this.uidHi = other.uidHi;
+        this.uidLo = other.uidLo;
+
+        this.symbol = other.symbol;
+        this.currency = other.currency;
+
+        this.direction = other.direction;
+        this.openVolume = other.openVolume;
+        this.openPriceSum = other.openPriceSum;
+        this.profit = other.profit;
+
+        this.pendingSellSize = other.pendingSellSize;
+        this.pendingBuySize = other.pendingBuySize;
+    }
+
+    public SymbolPositionRecord copy() {
+        final SymbolPositionRecord copy = new SymbolPositionRecord();
+        copy.copyFrom(this);
+        return copy;
+    }
+
     public SymbolPositionRecord() {
     }
 }

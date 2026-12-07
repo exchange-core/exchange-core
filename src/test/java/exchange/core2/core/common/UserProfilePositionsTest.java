@@ -149,7 +149,7 @@ class UserProfilePositionsTest {
                 profile.putPosition(p);
                 reference.put(p.symbol, p);
             }
-            profile.accounts.put(4, 1000L + count);
+            profile.setAccountBalance(4, 1000L + count);
 
             final Bytes<?> bytes = Bytes.allocateElasticOnHeap(256);
             final Bytes<?> referenceBytes = Bytes.allocateElasticOnHeap(256);
