@@ -402,22 +402,23 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
      * Whether {@code k} more lots at {@code p} keep the average within the limit:
      * (total + k * p) * size <= price * (filled + k) for a BID, >= for an ASK, compared as exact 128-bit products.
      * When total + k * p does not fit a long the lots do not fit: an amount that large cannot be settled.
+     * Prices can be negative (futures), so both checks are signed.
      */
     private static boolean fitsAverage(boolean buy, long price, long size, long total, long filled, long p, long k) {
         final long cost = k * p;
-        if (Math.multiplyHigh(k, p) != 0 || cost < 0) {
-            return false; // k * p does not fit a long
+        if (Math.multiplyHigh(k, p) != (cost >> 63)) {
+            return false; // k * p does not fit a long: the high word is not the sign of the low word
         }
         final long spent = total + cost;
-        if (spent < 0) {
-            return false; // the sum of two non-negative longs wrapped around
+        if (((total ^ spent) & (cost ^ spent)) < 0) {
+            return false; // total + k * p does not fit a long: the sum's sign differs from both operands' signs
         }
         final int cmp = compareProducts(spent, size, price, filled + k);
         return buy ? cmp <= 0 : cmp >= 0;
     }
 
     /**
-     * Compares a * b with c * d exactly, for non-negative longs: the 128-bit products as high and low 64 bits.
+     * Compares a * b with c * d exactly, for signed longs: the 128-bit products as high (signed) and low (unsigned) 64 bits.
      */
     private static int compareProducts(long a, long b, long c, long d) {
         final int high = Long.compare(Math.multiplyHigh(a, b), Math.multiplyHigh(c, d));

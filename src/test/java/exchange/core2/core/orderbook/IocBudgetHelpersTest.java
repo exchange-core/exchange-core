@@ -16,6 +16,7 @@
 package exchange.core2.core.orderbook;
 
 import exchange.core2.collections.objpool.ObjectsPool;
+import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.OrderAction;
@@ -29,6 +30,7 @@ import java.util.List;
 
 import static exchange.core2.core.common.OrderAction.ASK;
 import static exchange.core2.core.common.OrderAction.BID;
+import static exchange.core2.core.common.OrderType.FOK_BUDGET;
 import static exchange.core2.core.common.OrderType.GTC;
 import static exchange.core2.core.common.OrderType.IOC_BUDGET;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -88,6 +90,28 @@ class IocBudgetHelpersTest {
                 5_000_000_000L), is(4_999_999_999L));
     }
 
+    @Test
+    void negativeFuturesPricesAreNotOverflowing() {
+        // BID 1 for 1, maker @ -10: -10 <= 1, the lot fits (FOK_BUDGET fills it too)
+        assertThat(IOrderBook.lotsThatFit(true, 1, 1, 0, 0, -10, 1), is(1L));
+        // BID 4 for -29 (average at most -7.25): after 2 @ -10, (-20 - 4k) * 4 <= -29 * (2 + k) -> 13k <= 22 -> 1 @ -4
+        assertThat(IOrderBook.lotsThatFit(true, -29, 4, -20, 2, -4, 2), is(1L));
+
+        // ASK 1 for -20, maker @ -10: -10 >= -20, the lot fits
+        assertThat(IOrderBook.lotsThatFit(false, -20, 1, 0, 0, -10, 1), is(1L));
+        // ASK 4 for -27 (average at least -6.75): after 2 @ -4, (-8 - 10k) * 4 >= -27 * (2 + k) -> 22 >= 13k -> 1 @ -10
+        assertThat(IOrderBook.lotsThatFit(false, -27, 4, -8, 2, -10, 2), is(1L));
+    }
+
+    @Test
+    void negativeAmountsPastALongDoNotFit() {
+        final long half = Long.MIN_VALUE / 2;
+        // k * p: 2 lots @ MIN / 2 are exactly Long.MIN_VALUE, a third does not fit a long
+        assertThat(IOrderBook.lotsThatFit(true, 0, 1, 0, 0, half, 3), is(2L));
+        // total + k * p: after 1 lot @ MIN / 2, 1 more reaches Long.MIN_VALUE, a second one wraps around
+        assertThat(IOrderBook.lotsThatFit(true, 0, 1, half, 1, half, 2), is(1L));
+    }
+
     // ---------------------- the walk on both books ---------------------------
 
     @Test
@@ -114,6 +138,68 @@ class IocBudgetHelpersTest {
 
             final OrderCommand cmd = OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(100L), TestConstants.uidOf(2),
                     3, 3, 3, ASK);
+            assertFilledAndRejected(book, cmd, 2);
+        }
+    }
+
+    @Test
+    void walkWithNegativeFuturesPricesFillsLikeFokBudget() {
+        for (IOrderBook book : bothBooks(TestConstants.SYMBOLSPEC_EUR_USD)) {
+            place(book, ASK, -10, 1);
+
+            // BID 1 for +1 against an ask @ -10: FOK_BUDGET fills it, so does IOC_BUDGET, with no reject
+            final OrderCommand fok = OrderCommand.newOrder(FOK_BUDGET, TestConstants.orderIdOf(100L), TestConstants.uidOf(2),
+                    1, 1, 1, BID);
+            assertThat(IOrderBook.canFillBudget(book, fok, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE), is(true));
+            final OrderCommand cmd = OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(101L), TestConstants.uidOf(2),
+                    1, 1, 1, BID);
+            assertThat(IOrderBook.fillableBudgetLots(book, cmd, OrdersProcessingConfiguration.SelfTradeProtectionMode.IGNORE), is(1L));
+            book.newOrder(cmd);
+            final List<MatcherTradeEvent> events = cmd.extractEvents();
+            assertThat(events.size(), is(1));
+            assertThat(events.getFirst().eventType, is(MatcherEventType.TRADE));
+            assertThat(events.getFirst().price, is(-10L));
+            assertTrue(events.getFirst().activeOrderCompleted);
+        }
+    }
+
+    @Test
+    void bidWalkWithNegativeFuturesPricesStopsAtTheAverage() {
+        for (IOrderBook book : bothBooks(TestConstants.SYMBOLSPEC_EUR_USD)) {
+            place(book, ASK, -10, 2);
+            place(book, ASK, -4, 2);
+
+            // as in negativeFuturesPricesAreNotOverflow: 2 @ -10 and 1 @ -4 keep the average at most -7.25
+            final OrderCommand cmd = OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(100L), TestConstants.uidOf(2),
+                    -29, -29, 4, BID);
+            assertFilledAndRejected(book, cmd, 3);
+        }
+    }
+
+    @Test
+    void askWalkWithNegativeFuturesPricesStopsAtTheAverage() {
+        for (IOrderBook book : bothBooks(TestConstants.SYMBOLSPEC_EUR_USD)) {
+            place(book, BID, -4, 2);
+            place(book, BID, -10, 2);
+
+            // as in negativeFuturesPricesAreNotOverflow: 2 @ -4 and 1 @ -10 keep the average at least -6.75
+            final OrderCommand cmd = OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(100L), TestConstants.uidOf(2),
+                    -27, 0, 4, ASK);
+            assertFilledAndRejected(book, cmd, 3);
+        }
+    }
+
+    @Test
+    void buyTotalOverflowBelowALongFillsOnlyTheLotsBeforeIt() {
+        // three asks of 1 lot at Long.MIN_VALUE / 2: the third one makes the cost wrap around below Long.MIN_VALUE
+        final long hugeNegativePrice = Long.MIN_VALUE / 2;
+        for (IOrderBook book : bothBooks(TestConstants.SYMBOLSPEC_EUR_USD)) {
+            for (int i = 0; i < 3; i++) {
+                place(book, ASK, hugeNegativePrice, 1);
+            }
+
+            final OrderCommand cmd = OrderCommand.newOrder(IOC_BUDGET, TestConstants.orderIdOf(100L), TestConstants.uidOf(2),
+                    0, 0, 3, BID);
             assertFilledAndRejected(book, cmd, 2);
         }
     }
@@ -149,11 +235,15 @@ class IocBudgetHelpersTest {
     private long nextOrderId = 1;
 
     private static List<IOrderBook> bothBooks() {
+        return bothBooks(TestConstants.SYMBOLSPECFEE_XBT_LTC);
+    }
+
+    private static List<IOrderBook> bothBooks(CoreSymbolSpecification spec) {
         final OrdersProcessingConfiguration cfg = OrdersProcessingConfiguration.DEFAULT;
         return List.of(
-                new OrderBookNaiveImpl(TestConstants.SYMBOLSPECFEE_XBT_LTC, ObjectsPool.createDefaultTestPool(),
+                new OrderBookNaiveImpl(spec, ObjectsPool.createDefaultTestPool(),
                         OrderBookEventsHelper.NON_POOLED_EVENTS_HELPER, LoggingConfiguration.DEFAULT, cfg),
-                new OrderBookDirectImpl(TestConstants.SYMBOLSPECFEE_XBT_LTC, ObjectsPool.createDefaultTestPool(),
+                new OrderBookDirectImpl(spec, ObjectsPool.createDefaultTestPool(),
                         OrderBookEventsHelper.NON_POOLED_EVENTS_HELPER, LoggingConfiguration.DEFAULT, cfg));
     }
 

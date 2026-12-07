@@ -500,6 +500,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 return CommandResultCode.RISK_MARGIN_TRADING_DISABLED;
             }
 
+            if (cmd.size <= 0) {
+                return CommandResultCode.RISK_NSF;
+            }
+
             SymbolPositionRecord position = userProfile.getPosition(spec.symbolId);
             if (position == null) {
                 position = objectsPool.get(ObjectsPool.SYMBOL_POSITION_RECORD, SymbolPositionRecord::new);

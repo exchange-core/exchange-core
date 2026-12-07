@@ -28,6 +28,8 @@ import exchange.core2.tests.util.TestConstants;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.UUID;
+
 import static exchange.core2.core.common.OrderType.GTC;
 import static exchange.core2.tests.util.TestConstants.*;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -287,5 +289,63 @@ public abstract class ITFeesMargin {
         }
     }
 
+    @Test
+    @Timeout(10)
+    public void shouldRejectNonPositiveSizeIocBudgetWithoutChangingPendingSize() throws Exception {
+
+        // 50,000 JPY covers 10 lots of BID margin (5,000 each) or 8 lots of ASK margin (6,000 each);
+        // one exchange per side, so the resting orders of the two sides do not trade
+        final long jpyAmount = 50_000L;
+        try (final ExchangeTestContainer container = ExchangeTestContainer.create(getPerformanceConfiguration())) {
+            container.addSymbol(SYMBOLSPECFEE_USD_JPY);
+            checkNonPositiveSizeIocBudgetRejected(container, UID_1, OrderAction.BID, jpyAmount, 10L, 200L);
+        }
+        try (final ExchangeTestContainer container = ExchangeTestContainer.create(getPerformanceConfiguration())) {
+            container.addSymbol(SYMBOLSPECFEE_USD_JPY);
+            checkNonPositiveSizeIocBudgetRejected(container, UID_1, OrderAction.ASK, jpyAmount, 8L, 200L);
+        }
+    }
+
+    private void checkNonPositiveSizeIocBudgetRejected(ExchangeTestContainer container, UUID uid, OrderAction action,
+                                                       long jpyAmount, long maxLots, long firstOrderId) throws Exception {
+        container.createUserWithMoney(uid, CURRENECY_JPY, jpyAmount);
+        final long price = 10770L;
+        final long reservePrice = action == OrderAction.BID ? price : 0L;
+
+        // a resting GTC of 2 lots: the pending size the rejected orders must not change
+        container.submitCommandSync(ApiPlaceOrder.builder().uid(uid).orderId(TestConstants.orderIdOf(firstOrderId))
+                .price(price).reservePrice(reservePrice).size(2L).action(action).orderType(GTC).symbol(symbolId).build(),
+                CommandResultCode.SUCCESS);
+
+        // without the size check a size of -5 held -5 lots, and nothing released them
+        for (long size : new long[]{-5L, 0L}) {
+            container.submitCommandSync(ApiPlaceOrder.builder().uid(uid).orderId(TestConstants.orderIdOf(firstOrderId + 1))
+                    .price(price * 5).reservePrice(action == OrderAction.BID ? price * 5 : 0L).size(size).action(action)
+                    .orderType(OrderType.IOC_BUDGET).symbol(symbolId).build(), CommandResultCode.RISK_NSF);
+            checkPendingSize(container, uid, action, 2L, jpyAmount);
+        }
+
+        // one lot past the margin is still refused (with -5 held it would fit)
+        container.submitCommandSync(ApiPlaceOrder.builder().uid(uid).orderId(TestConstants.orderIdOf(firstOrderId + 2))
+                .price(price).reservePrice(reservePrice).size(maxLots - 1).action(action).orderType(GTC).symbol(symbolId).build(),
+                CommandResultCode.RISK_NSF);
+        checkPendingSize(container, uid, action, 2L, jpyAmount);
+
+        // up to the margin it is accepted
+        container.submitCommandSync(ApiPlaceOrder.builder().uid(uid).orderId(TestConstants.orderIdOf(firstOrderId + 3))
+                .price(price).reservePrice(reservePrice).size(maxLots - 2).action(action).orderType(GTC).symbol(symbolId).build(),
+                CommandResultCode.SUCCESS);
+        checkPendingSize(container, uid, action, maxLots, jpyAmount);
+    }
+
+    private void checkPendingSize(ExchangeTestContainer container, UUID uid, OrderAction action,
+                                  long pendingSize, long jpyAmount) throws Exception {
+        container.validateUserState(uid, profile -> {
+            assertThat(profile.getAccounts().get(CURRENECY_JPY), is(jpyAmount));
+            assertThat(profile.getPositions().get(symbolId).openVolume, is(0L));
+            assertThat(profile.getPositions().get(symbolId).pendingBuySize, is(action == OrderAction.BID ? pendingSize : 0L));
+            assertThat(profile.getPositions().get(symbolId).pendingSellSize, is(action == OrderAction.ASK ? pendingSize : 0L));
+        });
+    }
 
 }
