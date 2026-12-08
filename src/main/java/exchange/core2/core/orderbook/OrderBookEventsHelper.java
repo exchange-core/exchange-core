@@ -140,6 +140,21 @@ public final class OrderBookEventsHelper {
         cmd.matcherEvent = event;
     }
 
+    /**
+     * For a taker matched up to less than its size, with a reject for the rest to follow: the last trade must not
+     * report the taker as completed, as with IOC, where the reject completes it.
+     */
+    public static void markLastTradeTakerNotCompleted(final OrderCommand cmd) {
+        MatcherTradeEvent lastTrade = cmd.matcherEvent;
+        if (lastTrade == null) {
+            return;
+        }
+        while (lastTrade.nextEvent != null) {
+            lastTrade = lastTrade.nextEvent;
+        }
+        lastTrade.activeOrderCompleted = false;
+    }
+
     // a binary event carries seven longs: the two halves of matchedOrderId and of matchedOrderUid, price, size, bidderHoldPrice
     private static final int LONGS_PER_BINARY_EVENT = 7;
 

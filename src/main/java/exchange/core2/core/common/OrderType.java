@@ -22,7 +22,7 @@ public enum OrderType {
 
     // Immediate or Cancel - equivalent to strict-risk market order
     IOC(1), // with price cap
-    IOC_BUDGET(2), // with total amount cap
+    IOC_BUDGET(2), // with average price limit (price / size)
 
     // Fill or Kill - execute immediately completely or not at all
     FOK(3), // with price cap
