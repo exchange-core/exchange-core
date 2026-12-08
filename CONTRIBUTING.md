@@ -15,24 +15,50 @@ For performance changes, include before-and-after results and the command, JDK, 
 
 ## Releasing to Maven Central
 
-Run the checks above with JDK 25. Build from a release commit with a version that does not end in
-`-SNAPSHOT`. Configure GnuPG with the release signing key and make its public key available as described in the
-[Central signing requirements](https://central.sonatype.org/publish/requirements/gpg/).
+A release is cut from `master` with the Maven Release Plugin; the `central-release` profile signs the artifacts and
+uploads them through the [Central Portal](https://central.sonatype.com/publishing/deployments).
 
-To build a signed bundle locally without uploading it, run:
+You need JDK 25, GnuPG with the release signing key (its public key published as described in the
+[Central signing requirements](https://central.sonatype.org/publish/requirements/gpg/)), and in `~/.m2/settings.xml`:
 
-```sh
-mvn -Pcentral-release -Dcentral.skipUpload=true deploy
-```
+- a [Central Portal token](https://central.sonatype.org/publish/generate-portal-token/) under server ID `central`;
+- the key passphrase as the `gpg.passphrase` property of an active profile. The build hands it to `gpg` in loopback
+  mode, so no passphrase prompt appears.
 
-The bundle is written to `target/central-publishing/central-bundle.zip`.
+Steps:
 
-To upload through Maven, configure a [Central Portal token](https://central.sonatype.org/publish/generate-portal-token/)
-under server ID `central` in your Maven `settings.xml` and run:
+1. Run the checks above. Put the release date into [RELEASE_NOTES.md](RELEASE_NOTES.md) and the new version into the
+   README installation snippet.
+2. Optionally, build a signed bundle without uploading it. The bundle is written to
+   `target/central-publishing/central-bundle.zip`.
 
-```sh
-mvn -Pcentral-release deploy
-```
+   ```sh
+   mvn -Pcentral-release -Dcentral.skipUpload=true -DskipTests deploy
+   ```
 
-Review the validated deployment in the [Central Portal](https://central.sonatype.com/publishing/deployments)
-and publish it there.
+3. Prepare the release: it sets the release version, builds and tests it (`mvn clean verify`, which deletes `target/`),
+   commits, tags `exchange-core-<version>` and commits the next snapshot version. Nothing is pushed.
+
+   ```sh
+   mvn release:prepare -DreleaseVersion=0.6.0 -DdevelopmentVersion=0.7.0-SNAPSHOT
+   ```
+
+   In PowerShell, write `mvn --% release:prepare ...`: without the stop-parsing token PowerShell may split
+   `-DreleaseVersion=0.6.0` at the dots. Check the versions and the tag name that `release:prepare` shows.
+
+4. Perform the release: it builds the tag in `target/checkout` with the `central-release` profile, signs, uploads and
+   waits until Maven Central has published the deployment. **This step cannot be undone**: a published version can
+   never be replaced.
+
+   ```sh
+   mvn release:perform
+   ```
+
+5. Push the release commits and the tag, then delete `target/checkout` (its git files are read-only, so a later
+   `mvn clean` fails on them).
+
+   ```sh
+   git push origin master exchange-core-0.6.0
+   ```
+
+6. Create a GitHub Release for the tag from the release notes.
