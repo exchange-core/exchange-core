@@ -20,15 +20,15 @@
     </licenses>
 
     <scm>
-        <url>https://github.com/mzheravin/exchange-core.git</url>
-        <connection>scm:git:git://github.com/mzheravin/exchange-core.git</connection>
-        <developerConnection>scm:git:ssh://git@github.com:mzheravin/exchange-core.git</developerConnection>
+        <url>https://github.com/exchange-core/exchange-core</url>
+        <connection>scm:git:https://github.com/exchange-core/exchange-core.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/exchange-core/exchange-core.git</developerConnection>
         <tag>HEAD</tag>
     </scm>
 
     <issueManagement>
         <system>GitHub</system>
-        <url>https://github.com/mzheravin/exchange-core/issues</url>
+        <url>https://github.com/exchange-core/exchange-core/issues</url>
     </issueManagement>
 
     <developers>

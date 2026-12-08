@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: "maven"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      junit:
+        patterns:
+          - "org.junit.jupiter:*"
+          - "org.junit.platform:*"
+        update-types: ["minor", "patch"]
+      mockito:
+        patterns:
+          - "org.mockito:*"
+        update-types: ["minor", "patch"]
+      cucumber:
+        patterns:
+          - "io.cucumber:*"
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
