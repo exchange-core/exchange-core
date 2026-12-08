@@ -30,6 +30,7 @@ import exchange.core2.core.common.config.OrdersProcessingConfiguration.SelfTrade
 import exchange.core2.tests.util.TestConstants;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -40,8 +41,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Runs the same random commands through the Naive and the Direct book and expects the same result codes,
- * events and L2 after every command. Takers are IOC, FOK and FOK_BUDGET, three users share the book,
- * so self-trade protection is hit often. FOK orders are also checked against the L2 snapshot.
+ * events and L2 after every command. Takers are IOC, FOK, FOK_BUDGET and IOC_BUDGET, three users share the book,
+ * so self-trade protection is hit often. FOK orders are also checked against the L2 snapshot, IOC_BUDGET orders
+ * against their average price limit (within it, and the largest fill that is).
  */
 public class OrderBookNaiveDirectEquivalenceTest {
 
@@ -75,7 +77,7 @@ public class OrderBookNaiveDirectEquivalenceTest {
             for (int step = 0; step < COMMANDS; step++) {
                 final UUID uid = TestConstants.uidOf(1 + rnd.nextInt(3));
                 final OrderAction action = rnd.nextBoolean() ? OrderAction.BID : OrderAction.ASK;
-                final int kind = rnd.nextInt(20);
+                final int kind = rnd.nextInt(22);
                 final OrderCommand cmd;
                 if (kind < 10) {
                     // resting orders around 1000, sometimes crossing the spread
@@ -95,10 +97,15 @@ public class OrderBookNaiveDirectEquivalenceTest {
                     final long price = 980 + rnd.nextInt(40);
                     cmd = OrderCommand.newOrder(OrderType.FOK, TestConstants.orderIdOf(nextId++), uid, price,
                             action == OrderAction.BID ? price + 7 : 0, rnd.nextInt(60) - 2, action);
-                } else {
+                } else if (kind < 20) {
                     final long size = 1 + rnd.nextInt(40);
                     final long budget = size * (985 + rnd.nextInt(30));
                     cmd = OrderCommand.newOrder(OrderType.FOK_BUDGET, TestConstants.orderIdOf(nextId++), uid, budget,
+                            action == OrderAction.BID ? budget : 0, size, action);
+                } else {
+                    final long size = 1 + rnd.nextInt(40);
+                    final long budget = size * 985 + rnd.nextInt((int) size * 30);
+                    cmd = OrderCommand.newOrder(OrderType.IOC_BUDGET, TestConstants.orderIdOf(nextId++), uid, budget,
                             action == OrderAction.BID ? budget : 0, size, action);
                 }
 
@@ -116,12 +123,84 @@ public class OrderBookNaiveDirectEquivalenceTest {
 
                 if (cmd.orderType == OrderType.FOK || cmd.orderType == OrderType.FOK_BUDGET) {
                     checkAllOrNothing(cmd, naiveCmd.extractEvents(), before, after, stp, counters, context);
+                } else if (cmd.orderType == OrderType.IOC_BUDGET) {
+                    checkAverageLimit(cmd, naiveCmd.extractEvents(), before, after, stp, counters, context);
                 }
             }
         }
 
         // the random flow must reach both outcomes, and fills across several price levels
         assertTrue(counters.filled > 1000 && counters.rejected > 1000 && counters.multiLevel > 100, counters.toString());
+        // IOC_BUDGET must reach all three outcomes: filled completely, filled partly, nothing filled
+        assertTrue(counters.budgetFull > 100 && counters.budgetPartial > 100 && counters.budgetNone > 100, counters.toString());
+        if (stp == SelfTradeProtectionMode.IGNORE) {
+            // and the largest-fill check must run often: rejected lots with lots left in the book
+            assertTrue(counters.budgetNextLotChecked > 100, counters.toString());
+        }
+    }
+
+    /**
+     * IOC_BUDGET: the filled lots keep the average within price / size, one reject for the rest at the head of the chain,
+     * no trade reports the taker as completed when a reject follows, and a reject of the whole size leaves the book unchanged.
+     * Without self-trade protection the fill is also the largest one: the next lot in the book would break the average.
+     */
+    private static void checkAverageLimit(final OrderCommand cmd,
+                                          final List<MatcherTradeEvent> events,
+                                          final L2MarketData before,
+                                          final L2MarketData after,
+                                          final SelfTradeProtectionMode stp,
+                                          final Counters counters,
+                                          final String context) {
+        final boolean buy = cmd.action == OrderAction.BID;
+        long filled = 0;
+        long total = 0;
+        long rejected = 0;
+        for (int i = 0; i < events.size(); i++) {
+            final MatcherTradeEvent event = events.get(i);
+            if (event.eventType == MatcherEventType.REJECT) {
+                assertEquals(0, i, context + ": the reject is not at the head of the chain");
+                rejected = event.size;
+            } else {
+                assertEquals(MatcherEventType.TRADE, event.eventType, context);
+                filled += event.size;
+                total += event.size * event.price;
+            }
+        }
+        assertEquals(cmd.size, filled + rejected, context + ": trades and reject do not add up to the size");
+        assertTrue(withinAverage(buy, cmd.price, cmd.size, total, filled),
+                context + ": average past the limit, filled=" + filled + " total=" + total);
+
+        // with self-trade protection the walk may stop at an own order, which L2 does not show
+        final int levelsLeft = buy ? after.askSize : after.bidSize;
+        if (stp == SelfTradeProtectionMode.IGNORE && rejected > 0 && levelsLeft > 0) {
+            // later lots cost the same or worse, so if this one breaks the average, every larger fill does too
+            final long nextPrice = buy ? after.askPrices[0] : after.bidPrices[0];
+            assertTrue(!withinAverage(buy, cmd.price, cmd.size, total + nextPrice, filled + 1),
+                    context + ": one more lot @ " + nextPrice + " still fits, filled=" + filled + " total=" + total);
+            counters.budgetNextLotChecked++;
+        }
+
+        if (rejected > 0) {
+            assertTrue(events.stream().skip(1).noneMatch(e -> e.activeOrderCompleted), context + ": a trade completes the taker before the reject");
+        }
+        if (filled == 0) {
+            counters.budgetNone++;
+            assertEquals(before, after, context + ": a rejected order changed the book");
+        } else if (rejected > 0) {
+            counters.budgetPartial++;
+        } else {
+            counters.budgetFull++;
+        }
+    }
+
+    /**
+     * total * size <= price * filled for a BID, >= for an ASK, in BigInteger: independent of the book's own
+     * 128-bit comparison.
+     */
+    private static boolean withinAverage(boolean buy, long price, long size, long total, long filled) {
+        final int cmp = BigInteger.valueOf(total).multiply(BigInteger.valueOf(size))
+                .compareTo(BigInteger.valueOf(price).multiply(BigInteger.valueOf(filled)));
+        return buy ? cmp <= 0 : cmp >= 0;
     }
 
     private static void checkAllOrNothing(final OrderCommand cmd,
@@ -183,10 +262,16 @@ public class OrderBookNaiveDirectEquivalenceTest {
         long filled;
         long rejected;
         long multiLevel;
+        long budgetFull;
+        long budgetPartial;
+        long budgetNone;
+        long budgetNextLotChecked;
 
         @Override
         public String toString() {
-            return "filled=" + filled + " rejected=" + rejected + " multiLevel=" + multiLevel;
+            return "filled=" + filled + " rejected=" + rejected + " multiLevel=" + multiLevel
+                    + " budgetFull=" + budgetFull + " budgetPartial=" + budgetPartial + " budgetNone=" + budgetNone
+                    + " budgetNextLotChecked=" + budgetNextLotChecked;
         }
     }
 }

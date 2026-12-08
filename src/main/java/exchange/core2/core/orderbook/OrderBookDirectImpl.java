@@ -151,7 +151,9 @@ public final class OrderBookDirectImpl implements IOrderBook {
             case FOK:
                 newOrderMatchFok(cmd);
                 break;
-            // TODO IOC_BUDGET
+            case IOC_BUDGET:
+                newOrderMatchIocBudget(cmd);
+                break;
             default:
                 log.warn("Unsupported order type: {}", cmd);
                 eventsHelper.attachRejectEvent(cmd, cmd.size);
@@ -232,6 +234,18 @@ public final class OrderBookDirectImpl implements IOrderBook {
         }
     }
 
+    private void newOrderMatchIocBudget(final OrderCommand cmd) {
+        final long fillable = fillableBudgetByOrders(cmd);
+        if (fillable > 0) {
+            tryMatchInstantly(cmd, cmd, fillable); // match only the lots the walk allowed, with no price limit
+        }
+        if (fillable < cmd.size) {
+            // matched up to the cap, so the last trade says the taker is completed: the reject below completes it
+            OrderBookEventsHelper.markLastTradeTakerNotCompleted(cmd);
+            eventsHelper.attachRejectEvent(cmd, cmd.size - fillable);
+        }
+    }
+
     // FOK checks walk orders, not price buckets: a bucket's volume is a sum of order sizes and can overflow a long.
 
     /**
@@ -300,13 +314,56 @@ public final class OrderBookDirectImpl implements IOrderBook {
         return false;
     }
 
+    /**
+     * Same result as {@link IOrderBook#fillableBudgetLots}: walks the maker orders in execution order and allocates nothing.
+     * With self-trade protection CANCEL_NEWEST it stops at the first own order, as matching would.
+     * Expired orders do not count: matching removes them.
+     */
+    private long fillableBudgetByOrders(final OrderCommand cmd) {
+        if (cmd.size <= 0) {
+            return 0;
+        }
+        final boolean buy = cmd.action == OrderAction.BID;
+        long filled = 0;
+        long total = 0;
+        final long nowNs = cmd.timestamp;
+        for (DirectOrder makerOrder = buy ? bestAskOrder : bestBidOrder; makerOrder != null; makerOrder = makerOrder.prev) {
+            if (IOrder.isExpired(makerOrder.expireAt, nowNs)) {
+                // matching will remove it
+                continue;
+            }
+            if (cfgCancelNewestOnSelfTrade && makerOrder.uidHi == cmd.uidHi && makerOrder.uidLo == cmd.uidLo) {
+                return filled;
+            }
+            final long available = makerOrder.size - makerOrder.filled;
+            final long taken = IOrderBook.lotsThatFit(buy, cmd.price, cmd.size, total, filled, makerOrder.price,
+                    Math.min(available, cmd.size - filled));
+            total += taken * makerOrder.price; // lotsThatFit checked that this fits a long
+            filled += taken;
+            if (taken < available) {
+                // lots left at this maker: the order is full or the next lot breaks the average
+                return filled;
+            }
+        }
+        return filled;
+    }
+
     private long tryMatchInstantly(final IOrder takerOrder,
                                    final OrderCommand triggerCmd) {
+        return tryMatchInstantly(takerOrder, triggerCmd, takerOrder.getSize());
+    }
+
+    /**
+     * @param cap fill up to this size in total (already filled lots included); takerOrder.getSize() for no cap
+     */
+    private long tryMatchInstantly(final IOrder takerOrder,
+                                   final OrderCommand triggerCmd,
+                                   final long cap) {
 
         final boolean isBidAction = takerOrder.getAction() == OrderAction.BID;
 
         final boolean budgetOrder = triggerCmd.command == OrderCommandType.PLACE_ORDER
-                && triggerCmd.orderType == OrderType.FOK_BUDGET;
+                && (triggerCmd.orderType == OrderType.FOK_BUDGET || triggerCmd.orderType == OrderType.IOC_BUDGET);
         final long limitPrice = budgetOrder
                 ? (isBidAction ? Long.MAX_VALUE : Long.MIN_VALUE)
                 : takerOrder.getPrice();
@@ -324,7 +381,8 @@ public final class OrderBookDirectImpl implements IOrderBook {
             }
         }
 
-        long remainingSize = takerOrder.getSize() - takerOrder.getFilled();
+        final long orderSize = Math.min(takerOrder.getSize(), cap);
+        long remainingSize = orderSize - takerOrder.getFilled();
 
         if (remainingSize == 0) {
             return takerOrder.getFilled();
@@ -435,7 +493,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
         }
 
         // return filled amount
-        return takerOrder.getSize() - remainingSize;
+        return orderSize - remainingSize;
     }
 
     private static MatcherTradeEvent appendEvent(final OrderCommand cmd,

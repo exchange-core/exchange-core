@@ -161,6 +161,30 @@ public abstract class ITExchangeCoreIntegrationRejection {
         testMultiBuy(SYMBOLSPECFEE_USD_JPY, FOK_BUDGET, REJECTION_BY_BUDGET);
     }
 
+    @Test
+    @Timeout(5)
+    public void testMultiBuyNoRejectionExchangeIocB() {
+        testMultiBuy(SYMBOLSPECFEE_XBT_LTC, IOC_BUDGET, NO_REJECTION);
+    }
+
+    @Test
+    @Timeout(5)
+    public void testMultiBuyNoRejectionMarginIocB() {
+        testMultiBuy(SYMBOLSPECFEE_USD_JPY, IOC_BUDGET, NO_REJECTION);
+    }
+
+    @Test
+    @Timeout(5)
+    public void testMultiBuyWithBudgetRejectionExchangeIocB() {
+        testMultiBuy(SYMBOLSPECFEE_XBT_LTC, IOC_BUDGET, REJECTION_BY_BUDGET);
+    }
+
+    @Test
+    @Timeout(5)
+    public void testMultiBuyWithBudgetRejectionMarginIocB() {
+        testMultiBuy(SYMBOLSPECFEE_USD_JPY, IOC_BUDGET, REJECTION_BY_BUDGET);
+    }
+
     // -------------------------- sell no rejection tests -----------------------------
 
     @Test
@@ -251,6 +275,30 @@ public abstract class ITExchangeCoreIntegrationRejection {
 
     @Test
     @Timeout(5)
+    public void testMultiSellNoRejectionExchangeIocB() {
+        testMultiSell(SYMBOLSPECFEE_XBT_LTC, IOC_BUDGET, NO_REJECTION);
+    }
+
+    @Test
+    @Timeout(5)
+    public void testMultiSellNoRejectionMarginIocB() {
+        testMultiSell(SYMBOLSPECFEE_USD_JPY, IOC_BUDGET, NO_REJECTION);
+    }
+
+    @Test
+    @Timeout(5)
+    public void testMultiSellWithExpectationRejectionExchangeIocB() {
+        testMultiSell(SYMBOLSPECFEE_XBT_LTC, IOC_BUDGET, REJECTION_BY_BUDGET);
+    }
+
+    @Test
+    @Timeout(5)
+    public void testMultiSellWithExpectationRejectionMarginIocB() {
+        testMultiSell(SYMBOLSPECFEE_USD_JPY, IOC_BUDGET, REJECTION_BY_BUDGET);
+    }
+
+    @Test
+    @Timeout(5)
     public void testMarginRiskAcrossMultipleFuturesPositions() {
         final int symbolA = SYMBOL_MARGIN;
         final int symbolB = SYMBOL_MARGIN + 1;
@@ -326,7 +374,7 @@ public abstract class ITExchangeCoreIntegrationRejection {
 
 
             long price = 160500L;
-            if (orderType == FOK_BUDGET) {
+            if (orderType == FOK_BUDGET || orderType == IOC_BUDGET) {
                 price = 160000L * 7L + 159900L * 10L + 160000L * 3L + 160500L * 20L + (rejectionCause == REJECTION_BY_BUDGET ? -1 : 0);
             }
 
@@ -345,10 +393,15 @@ public abstract class ITExchangeCoreIntegrationRejection {
         } else {
             verify(handler, times(1)).tradeEvent(tradeEventCaptor.capture());
 
+            // IOC_BUDGET one step below the budget: the average allows only 19 of the 20 lots @ 160500
+            // (room 219,980 / 11,001 per lot = 19.99), the 40th lot is rejected
+            final boolean averageCut = orderType == IOC_BUDGET && rejectionCause == REJECTION_BY_BUDGET;
+            final long lastVolume = averageCut ? 19L : 20L;
+
             // validating first event
             final IEventsHandler.TradeEvent tradeEvent = tradeEventCaptor.getAllValues().get(0);
             assertThat(tradeEvent.getSymbol(), Is.is(symbolId));
-            assertThat(tradeEvent.getTotalVolume(), Is.is(40L));
+            assertThat(tradeEvent.getTotalVolume(), Is.is(20L + lastVolume));
             assertThat(tradeEvent.getTakerOrderId(), Is.is(TestConstants.orderIdOf(405L)));
             assertThat(tradeEvent.getTakerUid(), Is.is(UID_4));
             assertThat(tradeEvent.getTakerAction(), Is.is(OrderAction.BID));
@@ -377,9 +430,9 @@ public abstract class ITExchangeCoreIntegrationRejection {
 
             assertThat(trades.get(3).getMakerOrderId(), Is.is(TestConstants.orderIdOf(304L)));
             assertThat(trades.get(3).getMakerUid(), Is.is(UID_3));
-            assertTrue(trades.get(3).isMakerOrderCompleted());
+            assertThat(trades.get(3).isMakerOrderCompleted(), Is.is(!averageCut));
             assertThat(trades.get(3).getPrice(), Is.is(160500L));
-            assertThat(trades.get(3).getVolume(), Is.is(20L));
+            assertThat(trades.get(3).getVolume(), Is.is(lastVolume));
         }
 
         if (rejectionCause != NO_REJECTION && orderType != GTC) { // rejection can not happen for GTC orders
@@ -408,7 +461,7 @@ public abstract class ITExchangeCoreIntegrationRejection {
             container.setConsumer(processor);
 
             long price = 159_900L;
-            if (orderType == FOK_BUDGET) {
+            if (orderType == FOK_BUDGET || orderType == IOC_BUDGET) {
                 price = 160_500L + 160_000L * 20L + 159_900L + (rejectionCause == REJECTION_BY_BUDGET ? 1 : 0);
             }
 
@@ -432,17 +485,21 @@ public abstract class ITExchangeCoreIntegrationRejection {
         } else {
             verify(handler, times(1)).tradeEvent(tradeEventCaptor.capture());
 
+            // IOC_BUDGET one step above the expectation: the lot @ 159,900 would take the average below price / 22
+            // (room 2,579 < 2,601 per lot), so it is rejected
+            final boolean averageCut = orderType == IOC_BUDGET && rejectionCause == REJECTION_BY_BUDGET;
+
             // validating first event
             final IEventsHandler.TradeEvent tradeEvent = tradeEventCaptor.getAllValues().get(0);
             assertThat(tradeEvent.getSymbol(), Is.is(symbolId));
-            assertThat(tradeEvent.getTotalVolume(), Is.is(22L));
+            assertThat(tradeEvent.getTotalVolume(), Is.is(averageCut ? 21L : 22L));
             assertThat(tradeEvent.getTakerOrderId(), Is.is(TestConstants.orderIdOf(405L)));
             assertThat(tradeEvent.getTakerUid(), Is.is(UID_4));
             assertThat(tradeEvent.getTakerAction(), Is.is(ASK));
             assertThat(tradeEvent.isTakeOrderCompleted(), Is.is(rejectionCause == NO_REJECTION)); // completed only if no rejection was happened
 
             final List<IEventsHandler.Trade> trades = tradeEvent.getTrades();
-            assertThat(trades.size(), Is.is(4));
+            assertThat(trades.size(), Is.is(averageCut ? 3 : 4));
 
             assertThat(trades.get(0).getMakerOrderId(), Is.is(TestConstants.orderIdOf(304L)));
             assertThat(trades.get(0).getMakerUid(), Is.is(UID_3));
@@ -462,11 +519,13 @@ public abstract class ITExchangeCoreIntegrationRejection {
             assertThat(trades.get(2).getPrice(), Is.is(160000L));
             assertThat(trades.get(2).getVolume(), Is.is(8L));
 
-            assertThat(trades.get(3).getMakerOrderId(), Is.is(TestConstants.orderIdOf(202L)));
-            assertThat(trades.get(3).getMakerUid(), Is.is(UID_2));
-            assertTrue(trades.get(3).isMakerOrderCompleted());
-            assertThat(trades.get(3).getPrice(), Is.is(159900L));
-            assertThat(trades.get(3).getVolume(), Is.is(1L));
+            if (!averageCut) {
+                assertThat(trades.get(3).getMakerOrderId(), Is.is(TestConstants.orderIdOf(202L)));
+                assertThat(trades.get(3).getMakerUid(), Is.is(UID_2));
+                assertTrue(trades.get(3).isMakerOrderCompleted());
+                assertThat(trades.get(3).getPrice(), Is.is(159900L));
+                assertThat(trades.get(3).getVolume(), Is.is(1L));
+            }
         }
 
         if (rejectionCause != NO_REJECTION && orderType != GTC) { // rejection can not happen for GTC orders
