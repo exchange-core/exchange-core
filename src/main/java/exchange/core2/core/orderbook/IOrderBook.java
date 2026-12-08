@@ -333,6 +333,98 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
         return false;
     }
 
+    /**
+     * IOC_BUDGET: how many lots fill in execution order while the average price stays within price / size
+     * (BID at most, ASK at least).
+     * Stops at the first own order under CANCEL_NEWEST, as matching would. Expired orders do not count: matching removes them.
+     */
+    static long fillableBudgetLots(IOrderBook book, OrderCommand cmd,
+                                   OrdersProcessingConfiguration.SelfTradeProtectionMode stpMode) {
+        if (cmd.size <= 0) {
+            return 0;
+        }
+
+        final boolean buy = cmd.action == OrderAction.BID;
+        final Iterator<? extends IOrder> makers =
+                (buy ? book.askOrdersStream(true) : book.bidOrdersStream(true)).iterator();
+        long filled = 0;
+        long total = 0;
+        while (makers.hasNext()) {
+            final IOrder maker = makers.next();
+            if (IOrder.isExpired(maker.getExpireAt(), cmd.timestamp)) {
+                // matching will remove it
+                continue;
+            }
+            if (stpMode == OrdersProcessingConfiguration.SelfTradeProtectionMode.CANCEL_NEWEST
+                    && maker.getUidHi() == cmd.uidHi && maker.getUidLo() == cmd.uidLo) {
+                return filled;
+            }
+
+            final long makerPrice = maker.getPrice();
+            final long available = maker.getSize() - maker.getFilled();
+            final long taken = lotsThatFit(buy, cmd.price, cmd.size, total, filled, makerPrice,
+                    Math.min(available, cmd.size - filled));
+            total += taken * makerPrice; // lotsThatFit checked that this fits a long
+            filled += taken;
+
+            if (taken < available) {
+                // lots left at this maker: the order is full or the next lot breaks the average
+                return filled;
+            }
+        }
+        return filled;
+    }
+
+    /**
+     * IOC_BUDGET: the most lots at {@code p}, up to {@code cap}, that keep the average within price / size
+     * (BID at most, ASK at least) after {@code filled} lots for {@code total}.
+     * As k grows the answer only goes from "fits" to "does not fit" (each lot past the limit pulls the average
+     * further away), so it checks {@code cap} first and otherwise searches for the last k that fits.
+     */
+    static long lotsThatFit(boolean buy, long price, long size, long total, long filled, long p, long cap) {
+        if (fitsAverage(buy, price, size, total, filled, p, cap)) {
+            return cap;
+        }
+        long fits = 0; // no more lots: the lots so far are within the limit
+        long doesNotFit = cap;
+        while (doesNotFit - fits > 1) {
+            final long k = fits + (doesNotFit - fits) / 2;
+            if (fitsAverage(buy, price, size, total, filled, p, k)) {
+                fits = k;
+            } else {
+                doesNotFit = k;
+            }
+        }
+        return fits;
+    }
+
+    /**
+     * Whether {@code k} more lots at {@code p} keep the average within the limit:
+     * (total + k * p) * size <= price * (filled + k) for a BID, >= for an ASK, compared as exact 128-bit products.
+     * When total + k * p does not fit a long the lots do not fit: an amount that large cannot be settled.
+     * Prices can be negative (futures), so both checks are signed.
+     */
+    private static boolean fitsAverage(boolean buy, long price, long size, long total, long filled, long p, long k) {
+        final long cost = k * p;
+        if (Math.multiplyHigh(k, p) != (cost >> 63)) {
+            return false; // k * p does not fit a long: the high word is not the sign of the low word
+        }
+        final long spent = total + cost;
+        if (((total ^ spent) & (cost ^ spent)) < 0) {
+            return false; // total + k * p does not fit a long: the sum's sign differs from both operands' signs
+        }
+        final int cmp = compareProducts(spent, size, price, filled + k);
+        return buy ? cmp <= 0 : cmp >= 0;
+    }
+
+    /**
+     * Compares a * b with c * d exactly, for signed longs: the 128-bit products as high (signed) and low (unsigned) 64 bits.
+     */
+    private static int compareProducts(long a, long b, long c, long d) {
+        final int high = Long.compare(Math.multiplyHigh(a, b), Math.multiplyHigh(c, d));
+        return high != 0 ? high : Long.compareUnsigned(a * b, c * d);
+    }
+
     @FunctionalInterface
     interface OrderBookFactory {
 
