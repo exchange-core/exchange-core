@@ -38,7 +38,9 @@ public final class TwoStepSlaveProcessor implements EventProcessor {
     private final ExceptionHandler<? super OrderCommand> exceptionHandler;
     private final String name;
 
-    private long nextSequence = -1;
+    // Used only by handlingCycle(), which runs on the master's thread, so the slave's own thread must not write it:
+    // the master starts a cycle as soon as isRunning() is true, which can be before run() gets past the state change.
+    private long nextSequence = Sequencer.INITIAL_CURSOR_VALUE + 1L;
 
     public TwoStepSlaveProcessor(final RingBuffer<OrderCommand> ringBuffer,
                                  final SequenceBarrier sequenceBarrier,
@@ -81,8 +83,6 @@ public final class TwoStepSlaveProcessor implements EventProcessor {
         } else if (running.get() == RUNNING) {
             throw new IllegalStateException("Thread is already running (S)");
         }
-
-        nextSequence = sequence.get() + 1L;
     }
 
     /**
