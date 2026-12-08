@@ -502,6 +502,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 return CommandResultCode.RISK_MARGIN_TRADING_DISABLED;
             }
 
+            if (cmd.size <= 0) {
+                return CommandResultCode.RISK_NSF;
+            }
+
             SymbolPositionRecord position = userProfile.getPosition(spec.symbolId);
             if (position == null) {
                 position = objectsPool.get(ObjectsPool.SYMBOL_POSITION_RECORD, SymbolPositionRecord::new);
@@ -853,11 +857,16 @@ public final class RiskEngine implements WriteBytesMarshallable {
         } else {
 
             if (isBudgetOrder(cmd)) {
-                taker.addAccountBalance(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidTakerFeeForBudget(ev.size, ev.price, cmd.orderTakerFee, spec));
+                // the reject comes first in the chain: nothing after it means nothing traded, so release the whole budget;
+                // after a partial fill the trade handler returns the unspent budget, so here only the taker fee of the rejected lots
+                if (ev.nextEvent == null) {
+                    taker.addAccountBalance(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidTakerFeeForBudget(ev.size, ev.price, cmd.orderTakerFee, spec));
+                } else {
+                    taker.addAccountBalance(spec.quoteCurrency, ev.size * CoreArithmeticUtils.resolveFee(cmd.orderTakerFee, spec.takerFee));
+                }
             } else {
                 taker.addAccountBalance(spec.quoteCurrency, CoreArithmeticUtils.calculateAmountBidHold(ev.size, ev.bidderHoldPrice, reservationFee(cmd, spec), spec));
             }
-            // TODO for OrderType.IOC_BUDGET - for REJECT should release leftover deposit after all trades calculated
         }
 
     }
@@ -981,10 +990,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
         if (taker != null) {
 
             if (isBudgetOrder(cmd)) {
-                // for FOK budget held sum calculated differently
+                // budget orders hold the whole budget: return what was not spent. The taker fee held for the
+                // rejected lots of a partially filled IOC_BUDGET is returned by the reject handler, not here.
                 takerSizePriceHeldSum = cmd.price;
             }
-            // TODO IOC_BUDGET - order can be partially rejected - need held taker fee correction
 
             final long unusedFee = reservationFee(cmd, spec) - takerFee;
             taker.addAccountBalance(quoteCurrency,
