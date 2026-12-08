@@ -1,6 +1,6 @@
 # Release notes
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-07)
 
 The first release since 0.5.3 (June 2020). It runs on Java 25, identifies users and orders by UUID, matches all
 five order types plus good-till-time orders, takes per-order fees, can stop self-trades, and can process commands on
