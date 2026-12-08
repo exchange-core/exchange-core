@@ -1,11 +1,10 @@
 # exchange-core
-[![Javadocs](https://www.javadoc.io/badge/exchange.core2/exchange-core.svg)](https://www.javadoc.io/doc/exchange.core2/exchange-core)
-[![CI](https://github.com/exchange-core/exchange-core/actions/workflows/verify.yml/badge.svg?branch=master)](https://github.com/exchange-core/exchange-core/actions/workflows/verify.yml)
-[![][license img]][license]
+[![][central img]][central] [![][javadoc img]][javadoc] [![][ci img]][ci] [![][license img]][license]
 
-Exchange-core is an **open source market exchange core** based on 
-[LMAX Disruptor](https://github.com/LMAX-Exchange/disruptor), 
-[Eclipse Collections](https://www.eclipse.org/collections/) (ex. Goldman Sachs GS Collections), 
+Exchange-core is an **open source market exchange core** based on
+[LMAX Disruptor](https://github.com/LMAX-Exchange/disruptor) or [Revelator](https://github.com/exchange-core/revelator),
+[exchange collections](https://github.com/exchange-core/collections),
+[Eclipse Collections](https://www.eclipse.org/collections/) (ex. Goldman Sachs GS Collections),
 [Real Logic Agrona](https://github.com/real-logic/agrona),
 [OpenHFT Chronicle-Wire](https://github.com/OpenHFT/Chronicle-Wire),
 [LZ4 Java](https://github.com/yawkat/lz4-java),
@@ -23,31 +22,33 @@ Applications embed exchange-core through its Java API and provide their own web 
 
 ### Installation
 
-**Published release (Java 8).** Add [exchange-core 0.5.3](https://central.sonatype.com/artifact/exchange.core2/exchange-core/0.5.3) to your application's `pom.xml`:
+Java 25 or newer. Add [exchange-core 0.6.0](https://central.sonatype.com/artifact/exchange.core2/exchange-core/0.6.0) to your application's `pom.xml`:
 
 ```xml
 <dependency>
     <groupId>exchange.core2</groupId>
     <artifactId>exchange-core</artifactId>
-    <version>0.5.3</version>
+    <version>0.6.0</version>
 </dependency>
 ```
 
-To run the [release example](https://github.com/exchange-core/exchange-core/blob/exchange-core-0.5.3/src/test/java/exchange/core2/tests/examples/ITCoreExample.java),
-check out the `exchange-core-0.5.3` tag and run the command below using JDK 8.
+Run the application with `--enable-native-access=ALL-UNNAMED` for thread affinity. The test JVM options in
+[pom.xml](pom.xml) (surefire `argLine`) are a reference for the module flags.
 
-**Development branch (Java 25 or newer).** Check out `master` and run the same command using JDK 25 or newer.
-Both examples use Maven 3.6.3 or newer.
+To run the [release example](https://github.com/exchange-core/exchange-core/blob/exchange-core-0.6.0/src/test/java/exchange/core2/tests/examples/ITCoreExample.java),
+check out the `exchange-core-0.6.0` tag and run, with JDK 25 or newer and Maven 3.6.3 or newer:
 
 ```sh
 mvn -Pit "-Dtest=ITCoreExample#sampleTest" test
 ```
 
 The example matches a sell order for 0.10 BTC at 154 LTC/BTC and prints `LTC fees collected: 26000` in
-`target/surefire-reports/exchange.core2.tests.examples.ITCoreExample-output.txt`. To use `master` as a dependency, run
-`mvn install` and set the dependency version to `0.5.4-SNAPSHOT`.
+`target/surefire-reports/exchange.core2.tests.examples.ITCoreExample-output.txt`.
 
-[Usage examples](#usage-examples) · [Snapshots and recovery](#snapshots-and-recovery) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+0.6.0 is not a drop-in update from 0.5.3 (Java 8, `long` user and order IDs): see the [release notes](RELEASE_NOTES.md).
+To use `master` as a dependency, run `mvn install` and take the `-SNAPSHOT` version from its `pom.xml`.
+
+[Usage examples](#usage-examples) · [Snapshots and recovery](#snapshots-and-recovery) · [Release notes](RELEASE_NOTES.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## Performance
 
@@ -57,7 +58,8 @@ Designed for high scalability and pauseless 24/7 operation under high-load condi
 - less than 1ms worst wire-to-wire target latency for 1M+ operations per second throughput
 - 150ns per matching for large market orders
 
-Single order book configuration is capable to process 5M operations per second on 10-years old hardware (Intel® Xeon® X5690) with moderate latency degradation:
+Single order book configuration is capable to process 5M operations per second on 10-years old hardware (Intel® Xeon® X5690) with moderate latency degradation
+(measured with exchange-core 0.5 on Java 8, see the configuration below):
 
 |rate|50.0%|90.0%|95.0%|99.0%|99.9%|99.99%|worst|
 |----|-----|-----|-----|-----|-----|------|-----|
@@ -87,14 +89,16 @@ Benchmark configuration:
 - RHEL 7.5, network-latency tuned-adm profile, dual X5690 6 cores 3.47GHz, one socket isolated and tickless, spectre/meltdown protection disabled.
 - Java version 8u192, newer Java 8 versions can have a [performance bug](https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8221355)
 
-### Features
+## Features
 - HFT optimized. Priority is a limit-order-move operation mean latency (currently ~0.5µs). Cancel operation takes ~0.7µs, placing new order ~1.0µs;
 - In-memory working state for accounting data and order books.
 - Event-sourcing - disk journaling and journal replay support, state snapshots (serialization) and restore operations, LZ4 compression.
 - Lock-free and contention-free orders matching and risk control algorithms.
 - No floating-point arithmetic, no loss of significance is possible.
 - Matching engine and risk control operations are atomic and deterministic.
-- Pipelined multi-core processing (based on LMAX Disruptor): each CPU core is responsible for certain processing stage, user accounts shard, or symbol order books shard.
+- Pipelined multi-core processing: each CPU core is responsible for certain processing stage, user accounts shard, or symbol order books shard.
+  The pipeline runs on LMAX Disruptor by default. `PerformanceConfiguration` `pipelineType(PipelineType.REVELATOR)` or
+  `-Dexchange.pipeline=REVELATOR` selects the Revelator one.
 - Spot trading and futures margin trading.
 - Maker/taker fees (defined in quote currency units).
 - Two order books implementations: simple implementation ("Naive") and performance implementation ("Direct").
@@ -107,7 +111,7 @@ Benchmark configuration:
 
 ## Usage examples
 
-These examples use `master`. See [ITCoreExample.java](src/test/java/exchange/core2/tests/examples/ITCoreExample.java) for the complete test.
+These examples use the 0.6.0 API. See [ITCoreExample.java](src/test/java/exchange/core2/tests/examples/ITCoreExample.java) for the complete test.
 
 Create and start empty exchange core:
 ```java
@@ -148,7 +152,7 @@ ExchangeCore exchangeCore = ExchangeCore.builder()
         .exchangeConfiguration(conf)
         .build();
 
-// start up disruptor threads
+// start up processing threads
 exchangeCore.startup();
 
 // get exchange API for publishing commands
@@ -261,7 +265,7 @@ UUID order1 = UUID.randomUUID();
 UUID order2 = UUID.randomUUID();
 
 // first user places Good-till-Cancel Bid order
-// he assumes BTCLTC exchange rate 154 LTC for 1 BTC
+// assuming the BTCLTC exchange rate of 154 LTC for 1 BTC
 // bid price for 1 lot (0.01BTC) is 1.54 LTC => 1_5400_0000 litoshi => 10K * 15_400 (in price steps)
 future = api.submitCommandAsync(ApiPlaceOrder.builder()
         .uid(user1)
@@ -275,7 +279,7 @@ future = api.submitCommandAsync(ApiPlaceOrder.builder()
         .build());
 
 // second user places Immediate-or-Cancel Ask (Sell) order
-// he assumes worst rate to sell 152.5 LTC for 1 BTC
+// the worst rate to sell at is 152.5 LTC for 1 BTC
 future = api.submitCommandAsync(ApiPlaceOrder.builder()
         .uid(user2)
         .orderId(order2)
@@ -295,7 +299,7 @@ Request order book:
 Future<L2MarketData> orderBook = api.requestOrderBookAsync(symbolXbtLtc, 10);
 ```
 
-GtC orders manipulations:
+Move or cancel a GTC order:
 ```java
 // first user moves remaining order to price 1.53 LTC
 future = api.submitCommandAsync(ApiMoveOrder.builder()
@@ -347,9 +351,7 @@ Keep a complete snapshot and its journal partitions together. Replay stops at a 
 corrupted files can prevent startup. Verify balances and open orders before resuming trading, and test
 recovery on a copy of the data before changing engine versions.
 
-### Testing
-
-When embedding `master`, use the test JVM options in [pom.xml](pom.xml) as a reference for native access and module flags.
+## Testing
 
 - `mvn test` runs unit tests and Cucumber scenarios. Cucumber HTML reports are in `target/cucumber`.
 - `mvn -Pit test` runs the integration suite. Dedicated stress tests and benchmarks run separately.
@@ -360,7 +362,7 @@ When embedding `master`, use the test JVM options in [pom.xml](pom.xml) as a ref
   - `mvn "-Dtest=PerfHiccups#testHiccupMargin" test`
   - `mvn "-Dtest=PerfPersistence#testPersistenceMargin" test`
 
-### TODOs
+## TODOs
 - market data feeds (full order log, L2 market data, BBO, trades)
 - clearing and settlement
 - reporting
@@ -370,12 +372,18 @@ When embedding `master`, use the test JVM options in [pom.xml](pom.xml) as a ref
 - more tests and benchmarks
 - NUMA-aware and CPU layout custom configuration
 
-### Contributing
+## Contributing
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and pull request guidance.
 
-### Support
+## Support
 - [Discussion group in Telegram (t.me/exchangecoretalks)](https://t.me/exchangecoretalks)
 - [News channel in Telegram (t.me/exchangecore)](https://t.me/exchangecore)
 
+[central]:https://central.sonatype.com/artifact/exchange.core2/exchange-core
+[central img]:https://img.shields.io/maven-central/v/exchange.core2/exchange-core
+[javadoc]:https://javadoc.io/doc/exchange.core2/exchange-core
+[javadoc img]:https://javadoc.io/badge2/exchange.core2/exchange-core/javadoc.svg
+[ci]:https://github.com/exchange-core/exchange-core/actions/workflows/verify.yml
+[ci img]:https://github.com/exchange-core/exchange-core/actions/workflows/verify.yml/badge.svg?branch=master
 [license]:LICENSE.txt
 [license img]:https://img.shields.io/badge/License-Apache%202-blue.svg
