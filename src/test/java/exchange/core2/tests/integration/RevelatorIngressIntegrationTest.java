@@ -41,6 +41,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.ObjLongConsumer;
 
@@ -185,6 +187,96 @@ class RevelatorIngressIntegrationTest {
         }
         assertEquals(journal.committed, journal.closedAt);
         assertTrue(journal.contiguous);
+    }
+
+    @Test
+    void journalFlushesAvailableBacklogInOneBatch() throws Exception {
+        // Default SimpleFlowProcessor releaseEvery is 4096 longs (256 frames of 16 longs).
+        // A backlog larger than 256 frames must still flush as one batch rather than splitting mid-batch.
+        final int ringSize = 1024;
+        final int backlog = 600;
+        final var firstFlushEntered = new CountDownLatch(1);
+        final var releaseFirstFlush = new CountDownLatch(1);
+        final var backlogFlushes = new AtomicInteger();
+        final var maxBacklogBatch = new AtomicInteger();
+        final var committed = new AtomicInteger();
+        final var acknowledgedBeforeCommit = new AtomicBoolean();
+
+        final var journal = new DummySerializationProcessor() {
+            int currentBatch;
+
+            @Override
+            public void writeToJournal(OrderCommand cmd, long seq, boolean eob) {
+                if (cmd.command == OrderCommandType.SHUTDOWN_SIGNAL) {
+                    return;
+                }
+                if (seq == 0) {
+                    if (eob) {
+                        committed.set(1);
+                        firstFlushEntered.countDown();
+                        try {
+                            if (!releaseFirstFlush.await(5, SECONDS)) {
+                                throw new IllegalStateException("timed out waiting for backlog");
+                            }
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            throw new IllegalStateException("interrupted waiting for backlog", ex);
+                        }
+                    }
+                    return;
+                }
+                currentBatch++;
+                if (eob) {
+                    backlogFlushes.incrementAndGet();
+                    maxBacklogBatch.set(Math.max(maxBacklogBatch.get(), currentBatch));
+                    currentBatch = 0;
+                    committed.set((int) seq + 1);
+                }
+            }
+        };
+
+        final var performance = PerformanceConfiguration.baseBuilder()
+                .pipelineType(PipelineType.REVELATOR)
+                .ringBufferSize(ringSize)
+                .msgsInGroupLimit(64)
+                .build();
+        final var serialization = SerializationConfiguration.builder()
+                .enableJournaling(true)
+                .serializationProcessorFactory(c -> journal)
+                .build();
+        final var cfg = ExchangeConfiguration.defaultBuilder()
+                .performanceCfg(performance)
+                .serializationCfg(serialization)
+                .build();
+        final var core = ExchangeCore.builder()
+                .exchangeConfiguration(cfg)
+                .resultsConsumer((cmd, seq) -> {
+                    if (committed.get() <= seq) {
+                        acknowledgedBeforeCommit.set(true);
+                    }
+                })
+                .build();
+        core.startup();
+        try {
+            core.getApi().submitCommand(NOP);
+            assertTrue(firstFlushEntered.await(5, SECONDS));
+
+            for (int i = 1; i < backlog; i++) {
+                core.getApi().submitCommand(NOP);
+            }
+            final var last = core.getApi().submitCommandAsync(USER);
+            assertFalse(last.isDone());
+
+            releaseFirstFlush.countDown();
+            assertEquals(CommandResultCode.SUCCESS, last.get(3, SECONDS));
+            assertFalse(acknowledgedBeforeCommit.get());
+            assertEquals(1 + backlog, committed.get());
+            assertEquals(1, backlogFlushes.get());
+            assertEquals(backlog, maxBacklogBatch.get());
+        } finally {
+            releaseFirstFlush.countDown();
+            core.shutdown(2, SECONDS);
+        }
     }
 
     @Test

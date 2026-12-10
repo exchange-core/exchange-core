@@ -221,13 +221,17 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
         final List<IFlowProcessor> processors = new ArrayList<>(riskCount + meCount + (enableJournaling ? 2 : 1));
 
-        // 1. Optional Journal processor (J) directly after publisher
+        // 1. Optional Journal processor (J) directly after publisher.
+        // Release progress and invoke onBatchEnd() only at the end of each available batch, matching Disruptor's
+        // BatchEventProcessor: mid-batch releases call onBatchEnd() and flush the synchronous ("rwd") journal file
+        // every 4096 longs (256 frames), breaking group commit.
         final SimpleFlowProcessor journalProcessor;
         if (enableJournaling) {
             journalProcessor = new SimpleFlowProcessor(
                     new JournalHandler(serializationProcessor),
                     readersFence,
-                    config);
+                    config,
+                    Integer.MAX_VALUE);
             processors.add(journalProcessor);
         } else {
             journalProcessor = null;
