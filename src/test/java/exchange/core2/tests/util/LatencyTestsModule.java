@@ -363,16 +363,15 @@ public class LatencyTestsModule {
 
                     container.setConsumer((cmd, seq) -> {
                         final long sentNs = plannedNs[received.value++];
-                        long now = System.nanoTime();
-                        // skip other messages in delayed group
-                        if (now < nextHiccupAcceptTimestampNs.value) {
-                            return;
-                        }
-                        long diffNs = now - sentNs;
-                        // register hiccup timestamps
-                        if (diffNs > hiccupThresholdNs) {
-                            hiccupTimestampsNs.put(sentNs, diffNs);
-                            nextHiccupAcceptTimestampNs.value = sentNs + diffNs;
+                        final long now = System.nanoTime();
+                        // messages of an already registered delayed group are not registered again,
+                        // but every message counts down, otherwise the latch never opens after a hiccup
+                        if (now >= nextHiccupAcceptTimestampNs.value) {
+                            final long diffNs = now - sentNs;
+                            if (diffNs > hiccupThresholdNs) {
+                                hiccupTimestampsNs.put(sentNs, diffNs);
+                                nextHiccupAcceptTimestampNs.value = sentNs + diffNs;
+                            }
                         }
                         latchBenchmark.countDown();
                     });
@@ -419,15 +418,18 @@ public class LatencyTestsModule {
                 }
             };
 
+            // about 6 s per iteration at 500K commands/s; the default runs for hours
+            final int iterations = Integer.getInteger("exchange.hiccups.iterations", 10000);
+
             container.executeTestingThread(() -> {
 
-                log.debug("Warming up {} cycles...", 3_000_000);
+                log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
                         .mapToObj(i -> testIteration.apply(targetTps))
                         .forEach(res -> log.debug("warming up ({} hiccups)", res.size()));
 
-                log.debug("Warmup done, starting tests");
-                IntStream.range(0, 10000)
+                log.debug("Warmup done, starting {} iterations", iterations);
+                IntStream.range(0, iterations)
                         .mapToObj(i -> testIteration.apply(targetTps))
                         .forEach(res -> {
                             if (res.isEmpty()) {
