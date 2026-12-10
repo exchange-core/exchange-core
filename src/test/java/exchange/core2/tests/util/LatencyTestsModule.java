@@ -79,6 +79,9 @@ public class LatencyTestsModule {
                 try {
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
+                    // collect the prefill garbage now, so that no young pause falls into the measured phase
+                    System.gc();
+
                     final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
 
                     final CountDownLatch latchBenchmark = new CountDownLatch(genResult.getBenchmarkCommandsSize());
@@ -177,6 +180,9 @@ public class LatencyTestsModule {
                     final ExchangeApi api = container.getApi();
 
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
+
+                    // collect the prefill garbage now, so that no young pause falls into the measured phase
+                    System.gc();
 
                     final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
 
@@ -339,6 +345,9 @@ public class LatencyTestsModule {
             final IntFunction<TreeMap<ZonedDateTime, Long>> testIteration = tps -> {
                 try {
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
+
+                    // collect the prefill garbage now, so that a pause in the measured phase comes from the exchange
+                    System.gc();
 
                     final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
 
