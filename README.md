@@ -361,6 +361,10 @@ recovery on a copy of the data before changing engine versions.
   - `mvn "-Dtest=PerfThroughput#testThroughputMargin" test`
   - `mvn "-Dtest=PerfHiccups#testHiccupMargin" test`
   - `mvn "-Dtest=PerfPersistence#testPersistenceMargin" test`
+- The benchmarks collect garbage right before each measured window, and the surefire `argLine` fixes the young
+  generation at 1/4 of the heap (`-XX:NewRatio=3`), so that a young pause does not fall into a window depending on how
+  G1 sized eden in that JVM.
+- `PerfHiccups` runs 10000 iterations of about 6 s by default; `-Dexchange.hiccups.iterations=N` limits them.
 
 ## TODOs
 - market data feeds (full order log, L2 market data, BBO, trades)

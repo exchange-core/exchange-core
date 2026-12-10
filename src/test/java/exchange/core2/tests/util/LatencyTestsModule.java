@@ -79,6 +79,9 @@ public class LatencyTestsModule {
                 try {
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
+                    // collect the prefill garbage now, so that no young pause falls into the measured phase
+                    System.gc();
+
                     final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
 
                     final CountDownLatch latchBenchmark = new CountDownLatch(genResult.getBenchmarkCommandsSize());
@@ -166,8 +169,9 @@ public class LatencyTestsModule {
 
         final ExchangeTestContainer.TestDataFutures testDataFutures = ExchangeTestContainer.prepareTestDataAsync(testDataParameters, 1);
 
-        final int[] minLatencies = new int[testDataParameters.totalTransactionsNumber];
-        Arrays.fill(minLatencies, Integer.MAX_VALUE);
+        // minimum latency per command index over all steps; sized by the benchmark list on the first step,
+        // because the generator can add commands beyond totalTransactionsNumber
+        final int[][] minLatenciesHolder = new int[1][];
 
         try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceConfiguration, initialStateConfiguration, SerializationConfiguration.DEFAULT)) {
 
@@ -178,9 +182,17 @@ public class LatencyTestsModule {
 
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
+                    // collect the prefill garbage now, so that no young pause falls into the measured phase
+                    System.gc();
+
                     final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
 
                     final List<ApiCommand> apiCommandsBenchmark = genResult.getApiCommandsBenchmark().join();
+                    if (minLatenciesHolder[0] == null) {
+                        minLatenciesHolder[0] = new int[apiCommandsBenchmark.size()];
+                        Arrays.fill(minLatenciesHolder[0], Integer.MAX_VALUE);
+                    }
+                    final int[] minLatencies = minLatenciesHolder[0];
                     final int[] latencies = new int[apiCommandsBenchmark.size()];
                     final int[] matcherEvents = new int[apiCommandsBenchmark.size()];
                     // send times by command index; the exchange assigns cmd.timestamp
@@ -340,6 +352,9 @@ public class LatencyTestsModule {
                 try {
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
+                    // collect the prefill garbage now, so that a pause in the measured phase comes from the exchange
+                    System.gc();
+
                     final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
 
                     final LongLongHashMap hiccupTimestampsNs = new LongLongHashMap(10000);
@@ -354,16 +369,15 @@ public class LatencyTestsModule {
 
                     container.setConsumer((cmd, seq) -> {
                         final long sentNs = plannedNs[received.value++];
-                        long now = System.nanoTime();
-                        // skip other messages in delayed group
-                        if (now < nextHiccupAcceptTimestampNs.value) {
-                            return;
-                        }
-                        long diffNs = now - sentNs;
-                        // register hiccup timestamps
-                        if (diffNs > hiccupThresholdNs) {
-                            hiccupTimestampsNs.put(sentNs, diffNs);
-                            nextHiccupAcceptTimestampNs.value = sentNs + diffNs;
+                        final long now = System.nanoTime();
+                        // messages of an already registered delayed group are not registered again,
+                        // but every message counts down, otherwise the latch never opens after a hiccup
+                        if (now >= nextHiccupAcceptTimestampNs.value) {
+                            final long diffNs = now - sentNs;
+                            if (diffNs > hiccupThresholdNs) {
+                                hiccupTimestampsNs.put(sentNs, diffNs);
+                                nextHiccupAcceptTimestampNs.value = sentNs + diffNs;
+                            }
                         }
                         latchBenchmark.countDown();
                     });
@@ -410,15 +424,18 @@ public class LatencyTestsModule {
                 }
             };
 
+            // about 6 s per iteration at 500K commands/s; the default runs for hours
+            final int iterations = Integer.getInteger("exchange.hiccups.iterations", 10000);
+
             container.executeTestingThread(() -> {
 
-                log.debug("Warming up {} cycles...", 3_000_000);
+                log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
                         .mapToObj(i -> testIteration.apply(targetTps))
                         .forEach(res -> log.debug("warming up ({} hiccups)", res.size()));
 
-                log.debug("Warmup done, starting tests");
-                IntStream.range(0, 10000)
+                log.debug("Warmup done, starting {} iterations", iterations);
+                IntStream.range(0, iterations)
                         .mapToObj(i -> testIteration.apply(targetTps))
                         .forEach(res -> {
                             if (res.isEmpty()) {

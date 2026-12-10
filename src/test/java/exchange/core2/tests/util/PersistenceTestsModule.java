@@ -76,6 +76,9 @@ public class PersistenceTestsModule {
 
                 log.info("Benchmarking original state...");
 
+                // collect the prefill and snapshot garbage now, so that no young pause falls into the measured phase
+                System.gc();
+
                 originalPerfMt = container.executeTestingThreadPerfMtps(() -> {
                     final List<ApiCommand> apiCommandsBenchmark = testDataFutures.genResult.get().getApiCommandsBenchmark().join();
                     container.getApi().submitCommandsSync(apiCommandsBenchmark);
@@ -109,6 +112,9 @@ public class PersistenceTestsModule {
 
                 assertTrue(recreatedContainer.totalBalanceReport().isGlobalBalancesAllZero());
                 log.info("Restored snapshot is valid, benchmarking original state...");
+
+                // collect the snapshot loading garbage now, so that no young pause falls into the measured phase
+                System.gc();
 
                 final float perfMt = recreatedContainer.executeTestingThreadPerfMtps(() -> {
                     final List<ApiCommand> apiCommandsBenchmark = testDataFutures.genResult.get().getApiCommandsBenchmark().join();
