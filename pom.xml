@@ -301,7 +301,10 @@
                 <version>3.6.1</version>
                 <configuration>
                     <failIfNoTests>true</failIfNoTests>
+                    <!-- NewRatio=3: a fixed young generation of 1/4 of the heap (G1 adaptive young sizing off),
+                         so that the perf tests' GC behaviour does not change from one JVM to the next -->
                     <argLine>
+                        -XX:NewRatio=3
                         --enable-native-access=ALL-UNNAMED
                         --add-exports=java.base/sun.nio.ch=ALL-UNNAMED
                         --add-exports=java.base/jdk.internal.ref=ALL-UNNAMED

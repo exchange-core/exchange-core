@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -76,15 +77,24 @@ public class PersistenceTestsModule {
 
                 log.info("Benchmarking original state...");
 
+                // collect the prefill and snapshot garbage now, so that no young pause falls into the measured phase
+                System.gc();
+
+                final List<ApiCommand> originalCommands = testDataFutures.genResult.get().getApiCommandsBenchmark().join();
+                final AtomicReference<PerfWindowMonitor.Result> originalWindow = new AtomicReference<>();
                 originalPerfMt = container.executeTestingThreadPerfMtps(() -> {
-                    final List<ApiCommand> apiCommandsBenchmark = testDataFutures.genResult.get().getApiCommandsBenchmark().join();
-                    container.getApi().submitCommandsSync(apiCommandsBenchmark);
-                    return apiCommandsBenchmark.size();
+                    // started on the testing thread, which is created for this call
+                    final PerfWindowMonitor window = PerfWindowMonitor.start();
+                    container.getApi().submitCommandsSync(originalCommands);
+                    originalWindow.set(window.stop(originalCommands.size()));
+                    return originalCommands.size();
                 });
+                final PerfWindowMonitor.Result originalWindowResult = originalWindow.get();
 
                 assertTrue(container.totalBalanceReport().isGlobalBalancesAllZero());
 
-                log.info("{}. original throughput: {} MT/s", iteration, String.format("%.3f", originalPerfMt));
+                log.info("{}. original throughput: {} MT/s | {}", iteration, String.format("%.3f", originalPerfMt), originalWindowResult);
+                originalWindowResult.check(log, "original state, iteration " + iteration);
             }
 
 
@@ -110,14 +120,22 @@ public class PersistenceTestsModule {
                 assertTrue(recreatedContainer.totalBalanceReport().isGlobalBalancesAllZero());
                 log.info("Restored snapshot is valid, benchmarking original state...");
 
+                // collect the snapshot loading garbage now, so that no young pause falls into the measured phase
+                System.gc();
+
+                final List<ApiCommand> restoredCommands = testDataFutures.genResult.get().getApiCommandsBenchmark().join();
+                final AtomicReference<PerfWindowMonitor.Result> restoredWindow = new AtomicReference<>();
                 final float perfMt = recreatedContainer.executeTestingThreadPerfMtps(() -> {
-                    final List<ApiCommand> apiCommandsBenchmark = testDataFutures.genResult.get().getApiCommandsBenchmark().join();
-                    recreatedContainer.getApi().submitCommandsSync(apiCommandsBenchmark);
-                    return apiCommandsBenchmark.size();
+                    final PerfWindowMonitor window = PerfWindowMonitor.start();
+                    recreatedContainer.getApi().submitCommandsSync(restoredCommands);
+                    restoredWindow.set(window.stop(restoredCommands.size()));
+                    return restoredCommands.size();
                 });
+                final PerfWindowMonitor.Result restoredWindowResult = restoredWindow.get();
 
                 final float perfRatioPerc = perfMt / originalPerfMt * 100f;
-                log.info("{}. restored throughput: {} MT/s ({}%)", iteration, String.format("%.3f", perfMt), String.format("%.1f", perfRatioPerc));
+                log.info("{}. restored throughput: {} MT/s ({}%) | {}", iteration, String.format("%.3f", perfMt), String.format("%.1f", perfRatioPerc), restoredWindowResult);
+                restoredWindowResult.check(log, "restored state, iteration " + iteration);
             }
 
             System.gc();

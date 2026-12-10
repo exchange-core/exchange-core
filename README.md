@@ -361,6 +361,12 @@ recovery on a copy of the data before changing engine versions.
   - `mvn "-Dtest=PerfThroughput#testThroughputMargin" test`
   - `mvn "-Dtest=PerfHiccups#testHiccupMargin" test`
   - `mvn "-Dtest=PerfPersistence#testPersistenceMargin" test`
+- The benchmarks collect garbage right before each measured window, and the surefire `argLine` fixes the young
+  generation at 1/4 of the heap (`-XX:NewRatio=3`). Each throughput iteration and latency step logs what happened in
+  its window, for example `gc 0, alloc 0.4 B/cmd (1.2 MB: ...)`: GC collections and the bytes allocated per command,
+  with the threads that allocated most. A window with a collection is logged as a warning;
+  `-Dperf.gc.strict=true` makes it fail the test.
+- `PerfHiccups` runs 10000 iterations of about 6 s by default; `-Dexchange.hiccups.iterations=N` limits them.
 
 ## TODOs
 - market data feeds (full order log, L2 market data, BBO, trades)
