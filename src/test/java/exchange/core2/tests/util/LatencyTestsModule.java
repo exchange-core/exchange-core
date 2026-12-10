@@ -99,6 +99,7 @@ public class LatencyTestsModule {
                     });
 
                     final int nanosPerCmd = 1_000_000_000 / tps;
+                    final PerfWindowMonitor window = PerfWindowMonitor.start();
                     final long startTimeMs = System.currentTimeMillis();
 
                     long plannedTimestamp = System.nanoTime();
@@ -113,6 +114,7 @@ public class LatencyTestsModule {
                     }
 
                     latchBenchmark.await();
+                    final PerfWindowMonitor.Result windowResult = window.stop(plannedNs.length);
                     container.setConsumer((cmd, seq) -> {
                     });
 
@@ -120,7 +122,8 @@ public class LatencyTestsModule {
                     final float perfMt = (float) genResult.getBenchmarkCommandsSize() / (float) processingTimeMs / 1000.0f;
                     String tag = String.format("%.3f MT/s", perfMt);
                     final Histogram histogram = hdrRecorder.getIntervalHistogram();
-                    log.info("{} {}", tag, LatencyTools.createLatencyReportFast(histogram));
+                    log.info("{} {} | {}", tag, LatencyTools.createLatencyReportFast(histogram), windowResult);
+                    windowResult.check(log, (warmup ? "warm-up at " : "") + tps + " cmd/s", PerfWindowMonitor.STRICT && !warmup);
 
                     // Check the final L2 order book for each symbol.
                     testDataFutures.coreSymbolSpecifications.join().forEach(
@@ -222,6 +225,7 @@ public class LatencyTestsModule {
                         }
                     });
 
+                    final PerfWindowMonitor window = PerfWindowMonitor.start();
                     for (int i = 0; i < submittedNs.length; i++) {
                         submittedNs[i] = System.nanoTime();
                         api.submitCommand(apiCommandsBenchmark.get(i));
@@ -229,6 +233,7 @@ public class LatencyTestsModule {
                             // spin until command is processed
                         }
                     }
+                    final PerfWindowMonitor.Result windowResult = window.stop(submittedNs.length);
 
                     container.setConsumer((cmd, seq) -> {
                     });
@@ -279,6 +284,8 @@ public class LatencyTestsModule {
                         }
 
                     }
+                    log.info("step {}: {}", step, windowResult);
+                    windowResult.check(log, "step " + step);
                     log.info("command independent latencies:");
                     log.info("  Theoretical {}", LatencyTools.createLatencyReportFast(minLatenciesHdr.getIntervalHistogram()));
                     commandsClassLatencies.forEach((cls, hdr) -> {
@@ -348,7 +355,7 @@ public class LatencyTestsModule {
 
             final ExchangeApi api = container.getApi();
 
-            final IntFunction<TreeMap<ZonedDateTime, Long>> testIteration = tps -> {
+            final IntFunction<HiccupIteration> testIteration = tps -> {
                 try {
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
@@ -382,6 +389,7 @@ public class LatencyTestsModule {
                         latchBenchmark.countDown();
                     });
 
+                    final PerfWindowMonitor window = PerfWindowMonitor.start();
                     final long startTimeNs = System.nanoTime();
                     final long startTimeMs = System.currentTimeMillis();
                     final int nanosPerCmd = 1_000_000_000 / tps;
@@ -398,6 +406,7 @@ public class LatencyTestsModule {
                     }
 
                     latchBenchmark.await();
+                    final PerfWindowMonitor.Result windowResult = window.stop(plannedNs.length);
 
                     container.setConsumer((cmd, seq) -> {
                     });
@@ -417,7 +426,7 @@ public class LatencyTestsModule {
                     System.gc();
                     Thread.sleep(500);
 
-                    return sorted;
+                    return new HiccupIteration(sorted, windowResult);
 
                 } catch (InterruptedException ex) {
                     throw new IllegalStateException(ex);
@@ -432,23 +441,28 @@ public class LatencyTestsModule {
                 log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
                         .mapToObj(i -> testIteration.apply(targetTps))
-                        .forEach(res -> log.debug("warming up ({} hiccups)", res.size()));
+                        .forEach(res -> log.debug("warming up ({} hiccups) | {}", res.hiccups().size(), res.window()));
 
                 log.debug("Warmup done, starting {} iterations", iterations);
                 IntStream.range(0, iterations)
                         .mapToObj(i -> testIteration.apply(targetTps))
                         .forEach(res -> {
-                            if (res.isEmpty()) {
-                                log.debug("no hiccups");
+                            // a pause in this window is a hiccup to report, so it is never a failure here
+                            res.window().check(log, "hiccup iteration", false);
+                            if (res.hiccups().isEmpty()) {
+                                log.debug("no hiccups | {}", res.window());
                             } else {
-                                log.debug("------------------ {} hiccups -------------------", res.size());
-                                res.forEach((timestamp, delay) -> log.debug("{}: {}µs", timestamp.toLocalTime(), delay / 1000));
+                                log.debug("------------------ {} hiccups ------------------- | {}", res.hiccups().size(), res.window());
+                                res.hiccups().forEach((timestamp, delay) -> log.debug("{}: {}µs", timestamp.toLocalTime(), delay / 1000));
                             }
                         });
 
                 return null;
             });
         }
+    }
+
+    private record HiccupIteration(TreeMap<ZonedDateTime, Long> hiccups, PerfWindowMonitor.Result window) {
     }
 
 }

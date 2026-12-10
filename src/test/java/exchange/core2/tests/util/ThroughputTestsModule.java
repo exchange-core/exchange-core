@@ -18,12 +18,14 @@ package exchange.core2.tests.util;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import exchange.core2.core.common.api.ApiCommand;
 import exchange.core2.core.common.config.InitialStateConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
 import java.util.stream.IntStream;
 
 public class ThroughputTestsModule {
@@ -48,8 +50,12 @@ public class ThroughputTestsModule {
                                 // collect the prefill garbage now, so that no young pause falls into the measured phase
                                 System.gc();
 
-                                final float perfMt = container.benchmarkMtps(testDataFutures.getGenResult().join().apiCommandsBenchmark.join());
-                                log.info("{}. {} MT/s", j, String.format("%.3f", perfMt));
+                                final List<ApiCommand> benchmarkCommands = testDataFutures.getGenResult().join().apiCommandsBenchmark.join();
+                                final PerfWindowMonitor window = PerfWindowMonitor.start();
+                                final float perfMt = container.benchmarkMtps(benchmarkCommands);
+                                final PerfWindowMonitor.Result windowResult = window.stop(benchmarkCommands.size());
+                                log.info("{}. {} MT/s | {}", j, String.format("%.3f", perfMt), windowResult);
+                                windowResult.check(log, "iteration " + j);
 
                                 assertTrue(container.totalBalanceReport().isGlobalBalancesAllZero());
 
