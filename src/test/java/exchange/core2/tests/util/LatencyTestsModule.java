@@ -172,8 +172,9 @@ public class LatencyTestsModule {
 
         final ExchangeTestContainer.TestDataFutures testDataFutures = ExchangeTestContainer.prepareTestDataAsync(testDataParameters, 1);
 
-        final int[] minLatencies = new int[testDataParameters.totalTransactionsNumber];
-        Arrays.fill(minLatencies, Integer.MAX_VALUE);
+        // minimum latency per command index over all steps; sized by the benchmark list on the first step,
+        // because the generator can add commands beyond totalTransactionsNumber
+        final int[][] minLatenciesHolder = new int[1][];
 
         try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceConfiguration, initialStateConfiguration, SerializationConfiguration.DEFAULT)) {
 
@@ -190,6 +191,11 @@ public class LatencyTestsModule {
                     final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
 
                     final List<ApiCommand> apiCommandsBenchmark = genResult.getApiCommandsBenchmark().join();
+                    if (minLatenciesHolder[0] == null) {
+                        minLatenciesHolder[0] = new int[apiCommandsBenchmark.size()];
+                        Arrays.fill(minLatenciesHolder[0], Integer.MAX_VALUE);
+                    }
+                    final int[] minLatencies = minLatenciesHolder[0];
                     final int[] latencies = new int[apiCommandsBenchmark.size()];
                     final int[] matcherEvents = new int[apiCommandsBenchmark.size()];
                     // send times by command index; the exchange assigns cmd.timestamp
