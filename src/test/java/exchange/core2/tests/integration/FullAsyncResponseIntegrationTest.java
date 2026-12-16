@@ -24,17 +24,22 @@ import exchange.core2.core.common.api.reports.SingleUserReportQuery;
 import exchange.core2.core.common.api.reports.StateHashReportQuery;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.core.orderbook.OrderBookDirectImpl;
 import exchange.core2.core.orderbook.OrderBookEventsHelper;
 import exchange.core2.tests.util.ExchangeTestContainer;
 import exchange.core2.tests.util.TestConstants;
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.Timeout;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import static exchange.core2.core.common.MatcherEventType.TRADE;
 import static exchange.core2.core.common.OrderAction.ASK;
@@ -162,6 +167,89 @@ class FullAsyncResponseIntegrationTest {
             assertNotSame(engineBook.get().askPrices, response.marketData.askPrices);
             assertArrayEquals(new long[]{1650}, response.marketData.getAskPricesCopy());
             assertArrayEquals(new long[]{1}, response.marketData.getAskVolumesCopy());
+        }
+    }
+
+    @TestFactory
+    Stream<DynamicTest> requestedSnapshotCarriesItsCommandSeqAndTime() {
+        return Arrays.stream(PipelineType.values())
+                .map(type -> DynamicTest.dynamicTest(type.name(), () -> requestedSnapshotCarriesItsCommandSeqAndTime(type)));
+    }
+
+    private static void requestedSnapshotCarriesItsCommandSeqAndTime(final PipelineType type) throws Exception {
+        final AtomicLong exchangeClock = new AtomicLong(1_000L);
+        final PerformanceConfiguration configuration = PerformanceConfiguration.baseBuilder()
+                .pipelineType(type)
+                .epochNanoClock(exchangeClock::get)
+                .build();
+
+        try (ExchangeTestContainer container = ExchangeTestContainer.create(configuration)) {
+            container.addSymbol(SYMBOLSPEC_ETH_XBT);
+            container.createUserWithMoney(UID_1, CURRENECY_ETH, 100_000_000);
+            final ExchangeApi api = container.getApi();
+
+            // remembers the seq of the latest book request
+            final AtomicLong requestSeq = new AtomicLong(-1L);
+            container.setConsumer((cmd, seq) -> {
+                if (cmd.command == ORDER_BOOK_REQUEST) {
+                    requestSeq.set(seq);
+                }
+            });
+
+            final ApiPlaceOrder.ApiPlaceOrderBuilder ask = ApiPlaceOrder.builder()
+                    .symbol(SYMBOL_EXCHANGE).uid(UID_1).action(ASK).orderType(GTC).size(1);
+
+            assertEquals(SUCCESS, api.submitCommandAsync(
+                    ask.orderId(TestConstants.orderIdOf(101)).price(1600).build()).get(3, SECONDS));
+
+            exchangeClock.set(2_000L);
+            final L2MarketData first = api.requestOrderBookAsync(SYMBOL_EXCHANGE, -1).get(3, SECONDS);
+            assertEquals(requestSeq.get(), first.referenceSeq);
+            assertEquals(2_000L, first.timestamp);
+            assertArrayEquals(new long[]{1600}, first.getAskPricesCopy());
+
+            assertEquals(SUCCESS, api.submitCommandAsync(
+                    ask.orderId(TestConstants.orderIdOf(102)).price(1650).build()).get(3, SECONDS));
+
+            exchangeClock.set(3_000L);
+            final L2MarketData second = api.requestOrderBookAsync(SYMBOL_EXCHANGE, -1).get(3, SECONDS);
+            assertEquals(requestSeq.get(), second.referenceSeq);
+            assertEquals(3_000L, second.timestamp);
+            assertArrayEquals(new long[]{1600, 1650}, second.getAskPricesCopy());
+        }
+    }
+
+    @TestFactory
+    Stream<DynamicTest> snapshotAttachedToOrderCarriesThatOrdersSeq() {
+        return Arrays.stream(PipelineType.values())
+                .map(type -> DynamicTest.dynamicTest(type.name(), () -> snapshotAttachedToOrderCarriesThatOrdersSeq(type)));
+    }
+
+    private static void snapshotAttachedToOrderCarriesThatOrdersSeq(final PipelineType type) throws Exception {
+        final PerformanceConfiguration configuration = PerformanceConfiguration.baseBuilder()
+                .pipelineType(type)
+                .sendL2ForEveryCmd(true)
+                .build();
+
+        try (ExchangeTestContainer container = ExchangeTestContainer.create(configuration)) {
+            container.addSymbol(SYMBOLSPEC_ETH_XBT);
+            container.createUserWithMoney(UID_1, CURRENECY_ETH, 100_000_000);
+            final ExchangeApi api = container.getApi();
+
+            // remembers the seq of the latest placed order
+            final AtomicLong orderSeq = new AtomicLong(-1L);
+            container.setConsumer((cmd, seq) -> {
+                if (cmd.command == PLACE_ORDER) {
+                    orderSeq.set(seq);
+                }
+            });
+
+            final OrderCommand response = api.submitCommandAsyncFullResponse(ApiPlaceOrder.builder()
+                    .symbol(SYMBOL_EXCHANGE).uid(UID_1).action(ASK).orderType(GTC)
+                    .orderId(TestConstants.orderIdOf(101)).price(1600).size(1).build()).get(3, SECONDS);
+
+            assertEquals(orderSeq.get(), response.marketData.referenceSeq);
+            assertArrayEquals(new long[]{1600}, response.marketData.getAskPricesCopy());
         }
     }
 }

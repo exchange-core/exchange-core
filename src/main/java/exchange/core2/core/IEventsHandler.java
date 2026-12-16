@@ -706,11 +706,17 @@ public interface IEventsHandler {
         public final List<OrderBookRecord> bids;
         public final long timestamp;
 
-        public OrderBook(int symbol, List<OrderBookRecord> asks, List<OrderBookRecord> bids, long timestamp) {
+        /**
+         * Sequence of the last command included in this snapshot, see {@link exchange.core2.core.common.L2MarketData#referenceSeq}.
+         */
+        public final long referenceSeq;
+
+        public OrderBook(int symbol, List<OrderBookRecord> asks, List<OrderBookRecord> bids, long timestamp, long referenceSeq) {
             this.symbol = symbol;
             this.asks = asks;
             this.bids = bids;
             this.timestamp = timestamp;
+            this.referenceSeq = referenceSeq;
         }
 
         public int getSymbol() {
@@ -729,6 +735,10 @@ public interface IEventsHandler {
             return this.timestamp;
         }
 
+        public long getReferenceSeq() {
+            return this.referenceSeq;
+        }
+
         @Override
         public boolean equals(Object o) {
             if (this == o) {
@@ -738,6 +748,7 @@ public interface IEventsHandler {
                     && other.canEqual(this)
                     && this.getSymbol() == other.getSymbol()
                     && this.getTimestamp() == other.getTimestamp()
+                    && this.getReferenceSeq() == other.getReferenceSeq()
                     && Objects.equals(this.getAsks(), other.getAsks())
                     && Objects.equals(this.getBids(), other.getBids());
         }
@@ -752,6 +763,7 @@ public interface IEventsHandler {
             int result = 1;
             result = result * prime + this.getSymbol();
             result = result * prime + Long.hashCode(this.getTimestamp());
+            result = result * prime + Long.hashCode(this.getReferenceSeq());
             var asks = this.getAsks();
             result = result * prime + (asks == null ? 43 : asks.hashCode());
             var bids = this.getBids();
@@ -764,7 +776,8 @@ public interface IEventsHandler {
             return "IEventsHandler.OrderBook(symbol=" + this.getSymbol()
                     + ", asks=" + this.getAsks()
                     + ", bids=" + this.getBids()
-                    + ", timestamp=" + this.getTimestamp() + ")";
+                    + ", timestamp=" + this.getTimestamp()
+                    + ", referenceSeq=" + this.getReferenceSeq() + ")";
         }
     }
 

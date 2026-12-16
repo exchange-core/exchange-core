@@ -36,8 +36,18 @@ public final class L2MarketData {
     public long[] bidVolumes;
     public long[] bidOrders;
 
-    // when published
+    /**
+     * Exchange time of the command that produced this snapshot, nanoseconds since the Unix epoch.
+     */
     public long timestamp;
+
+    /**
+     * Sequence of the command that produced this snapshot. The snapshot includes every change made to the book up to
+     * and including that command, so only changes with a greater sequence apply on top of it.
+     * <p>
+     * The sequence is shared by all symbols: it increases within a symbol, but gaps are normal. It starts over when the
+     * exchange restarts, so it must not be compared with sequences of another run.
+     */
     public long referenceSeq;
 
 //    public long totalVolumeAsk;

@@ -16,6 +16,7 @@
 package exchange.core2.core;
 
 import exchange.core2.tests.util.TestConstants;
+import exchange.core2.core.common.L2MarketData;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.OrderAction;
@@ -66,6 +67,9 @@ public final class SimpleEventsProcessorTest {
     @Captor
     private ArgumentCaptor<IEventsHandler.ExpireEvent> expireEventCaptor;
 
+    @Captor
+    private ArgumentCaptor<IEventsHandler.OrderBook> orderBookCaptor;
+
     @BeforeEach
     public void before() {
         processor = new SimpleEventsProcessor(handler);
@@ -85,6 +89,28 @@ public final class SimpleEventsProcessorTest {
 
         assertThat(commandResultCaptor.getValue().getCommand(),
                 Is.is(ApiCancelOrder.builder().orderId(TestConstants.orderIdOf(123L)).symbol(3).uid(TestConstants.uidOf(29851)).build()));
+    }
+
+    @Test
+    public void shouldPassSnapshotReferenceSeqToOrderBookEvent() {
+
+        OrderCommand cmd = samplePlaceOrderCommand();
+
+        cmd.marketData = new L2MarketData(
+                new long[]{20100L}, new long[]{5L}, new long[]{1L},
+                new long[]{20000L}, new long[]{7L}, new long[]{2L});
+        cmd.marketData.referenceSeq = 192837L;
+
+        processor.accept(cmd, 192837L);
+
+        verify(handler, times(1)).orderBook(orderBookCaptor.capture());
+
+        assertThat(orderBookCaptor.getValue(), Is.is(new IEventsHandler.OrderBook(
+                cmd.symbol,
+                List.of(new IEventsHandler.OrderBookRecord(20100L, 5L, 1)),
+                List.of(new IEventsHandler.OrderBookRecord(20000L, 7L, 2)),
+                cmd.timestamp,
+                192837L)));
     }
 
     @Test
