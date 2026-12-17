@@ -523,14 +523,14 @@ public final class TestOrdersGenerator {
 
         } else if (rand.nextInt(32) == 0) {
             orderType = OrderType.FOK_BUDGET;
-            size = 1 + rand.nextInt(8) * rand.nextInt(8) * rand.nextInt(8);
+            size = 1L + (long) rand.nextInt(8) * rand.nextInt(8) * rand.nextInt(8);
             priceOrBudget = size * priceLimit;
             reserveBidPrice = priceOrBudget;
         } else {
             orderType = OrderType.IOC;
             priceOrBudget = priceLimit;
             reserveBidPrice = action == OrderAction.BID ? session.maxPrice : 0;
-            size = 1 + rand.nextInt(6) * rand.nextInt(6) * rand.nextInt(6);
+            size = 1L + (long) rand.nextInt(6) * rand.nextInt(6) * rand.nextInt(6);
         }
 
         session.orderSizes.put(newOrderId, (int) size);
