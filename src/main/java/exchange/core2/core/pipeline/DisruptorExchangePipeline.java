@@ -47,6 +47,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.ObjLongConsumer;
 import java.util.stream.IntStream;
 
@@ -178,6 +179,11 @@ public final class DisruptorExchangePipeline implements IExchangePipeline {
     @Override
     public long publish(final ObjLongConsumer<OrderCommand> translator) {
         return publisher.publish(translator);
+    }
+
+    @Override
+    public <T> long publish(final BiConsumer<OrderCommand, T> translator, final T arg) {
+        return publisher.publish(translator, arg);
     }
 
     @Override

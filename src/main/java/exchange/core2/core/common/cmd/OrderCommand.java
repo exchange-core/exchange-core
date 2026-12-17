@@ -82,6 +82,31 @@ public class OrderCommand implements IOrder {
     //public long matcherEventSequence;
     // ---- potential false sharing section ------
 
+    /** Clears the payload and the previous response before a command is reused. */
+    public void resetForReuse() {
+        command = null;
+        orderIdHi = 0L;
+        orderIdLo = 0L;
+        symbol = 0;
+        price = 0L;
+        size = 0L;
+        orderTakerFee = -1L;
+        orderMakerFee = -1L;
+        reserveBidPrice = 0L;
+        action = null;
+        orderType = null;
+        uidHi = 0L;
+        uidLo = 0L;
+        timestamp = 0L;
+        expireAt = 0L;
+        userCookie = 0;
+        eventsGroup = 0L;
+        serviceFlags = 0;
+        resultCode = CommandResultCode.NEW;
+        matcherEvent = null;
+        marketData = null;
+    }
+
     public static OrderCommand newOrder(OrderType orderType, UUID orderId, UUID uid, long price, long reserveBidPrice, long size, OrderAction action) {
         OrderCommand cmd = new OrderCommand();
         cmd.command = OrderCommandType.PLACE_ORDER;
@@ -185,6 +210,9 @@ public class OrderCommand implements IOrder {
         cmd2.orderTakerFee = this.orderTakerFee;
         cmd2.orderMakerFee = this.orderMakerFee;
         cmd2.expireAt = this.expireAt;
+        cmd2.userCookie = this.userCookie;
+        cmd2.eventsGroup = this.eventsGroup;
+        cmd2.serviceFlags = this.serviceFlags;
     }
 
     // A move, cancellation or reduction must settle against the original order.
@@ -203,9 +231,6 @@ public class OrderCommand implements IOrder {
     public OrderCommand copy() {
         final OrderCommand copy = new OrderCommand();
         writeTo(copy);
-        copy.userCookie = userCookie;
-        copy.eventsGroup = eventsGroup;
-        copy.serviceFlags = serviceFlags;
         copy.resultCode = resultCode;
 
         MatcherTradeEvent tail = null;

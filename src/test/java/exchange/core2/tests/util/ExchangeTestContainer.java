@@ -18,6 +18,7 @@ package exchange.core2.tests.util;
 import com.google.common.collect.Lists;
 import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.ExchangeCore;
+import exchange.core2.core.common.BalanceAdjustmentType;
 import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.L2MarketData;
 import exchange.core2.core.common.SymbolType;
@@ -86,6 +87,30 @@ public final class ExchangeTestContainer implements AutoCloseable {
         final CompletableFuture<List<CoreSymbolSpecification>> coreSymbolSpecificationsFuture = CompletableFuture.supplyAsync(
                 () -> ExchangeTestContainer.generateRandomSymbols(parameters.numSymbols, parameters.currenciesAllowed, parameters.allowedSymbolTypes));
 
+        if (parameters.currenciesAllowed.size() <= Long.SIZE) {
+            final CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> compactUsersFuture = CompletableFuture.supplyAsync(
+                    () -> UserCurrencyAccountsGenerator.generateUsersCompact(parameters.numAccounts, parameters.currenciesAllowed));
+
+            final CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> genResultFuture = coreSymbolSpecificationsFuture.thenCombineAsync(
+                    compactUsersFuture,
+                    (css, ua) -> TestOrdersGenerator.generateMultipleSymbols(
+                            TestOrdersGeneratorConfig.builder()
+                                    .coreSymbolSpecifications(css)
+                                    .totalTransactionsNumber(parameters.totalTransactionsNumber)
+                                    .compactUsersAccounts(ua)
+                                    .targetOrderBookOrdersTotal(parameters.targetOrderBookOrdersTotal)
+                                    .seed(seed)
+                                    .preFillMode(parameters.preFillMode)
+                                    .avalancheIOC(parameters.avalancheIOC)
+                                    .build()));
+
+            return TestDataFutures.builder()
+                    .coreSymbolSpecifications(coreSymbolSpecificationsFuture)
+                    .compactUsersAccounts(compactUsersFuture)
+                    .genResult(genResultFuture)
+                    .build();
+        }
+
         final CompletableFuture<List<BitSet>> usersAccountsFuture = CompletableFuture.supplyAsync(
                 () -> UserCurrencyAccountsGenerator.generateUsers(parameters.numAccounts, parameters.currenciesAllowed));
 
@@ -112,14 +137,25 @@ public final class ExchangeTestContainer implements AutoCloseable {
     public static class TestDataFutures {
         final CompletableFuture<List<CoreSymbolSpecification>> coreSymbolSpecifications;
         final CompletableFuture<List<BitSet>> usersAccounts;
+        final CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> compactUsersAccounts;
+        private CompletableFuture<List<BitSet>> expandedUsersAccounts;
         final CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> genResult;
 
         TestDataFutures(
                 CompletableFuture<List<CoreSymbolSpecification>> coreSymbolSpecifications,
                 CompletableFuture<List<BitSet>> usersAccounts,
                 CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> genResult) {
+            this(coreSymbolSpecifications, usersAccounts, null, genResult);
+        }
+
+        TestDataFutures(
+                CompletableFuture<List<CoreSymbolSpecification>> coreSymbolSpecifications,
+                CompletableFuture<List<BitSet>> usersAccounts,
+                CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> compactUsersAccounts,
+                CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> genResult) {
             this.coreSymbolSpecifications = coreSymbolSpecifications;
             this.usersAccounts = usersAccounts;
+            this.compactUsersAccounts = compactUsersAccounts;
             this.genResult = genResult;
         }
 
@@ -131,8 +167,18 @@ public final class ExchangeTestContainer implements AutoCloseable {
             return this.coreSymbolSpecifications;
         }
 
-        public CompletableFuture<List<BitSet>> getUsersAccounts() {
-            return this.usersAccounts;
+        public synchronized CompletableFuture<List<BitSet>> getUsersAccounts() {
+            if (this.usersAccounts != null || this.compactUsersAccounts == null) {
+                return this.usersAccounts;
+            }
+            if (expandedUsersAccounts == null) {
+                expandedUsersAccounts = compactUsersAccounts.thenApply(UserCurrencyAccountsGenerator.CompactUserAccounts::toBitSetList);
+            }
+            return expandedUsersAccounts;
+        }
+
+        public CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> getCompactUsersAccounts() {
+            return this.compactUsersAccounts;
         }
 
         public CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> getGenResult() {
@@ -147,7 +193,8 @@ public final class ExchangeTestContainer implements AutoCloseable {
             return o instanceof TestDataFutures other
                     && other.canEqual(this)
                     && Objects.equals(this.getCoreSymbolSpecifications(), other.getCoreSymbolSpecifications())
-                    && Objects.equals(this.getUsersAccounts(), other.getUsersAccounts())
+                    && Objects.equals(this.usersAccounts, other.usersAccounts)
+                    && Objects.equals(this.compactUsersAccounts, other.compactUsersAccounts)
                     && Objects.equals(this.getGenResult(), other.getGenResult());
         }
 
@@ -161,8 +208,8 @@ public final class ExchangeTestContainer implements AutoCloseable {
             int result = 1;
             var coreSymbolSpecifications = this.getCoreSymbolSpecifications();
             result = result * prime + (coreSymbolSpecifications == null ? 43 : coreSymbolSpecifications.hashCode());
-            var usersAccounts = this.getUsersAccounts();
-            result = result * prime + (usersAccounts == null ? 43 : usersAccounts.hashCode());
+            result = result * prime + (this.usersAccounts == null ? 43 : this.usersAccounts.hashCode());
+            result = result * prime + (this.compactUsersAccounts == null ? 43 : this.compactUsersAccounts.hashCode());
             var genResult = this.getGenResult();
             result = result * prime + (genResult == null ? 43 : genResult.hashCode());
             return result;
@@ -171,13 +218,15 @@ public final class ExchangeTestContainer implements AutoCloseable {
         @Override
         public String toString() {
             return "ExchangeTestContainer.TestDataFutures(coreSymbolSpecifications=" + this.getCoreSymbolSpecifications()
-                    + ", usersAccounts=" + this.getUsersAccounts()
+                    + ", usersAccounts=" + this.usersAccounts
+                    + ", compactUsersAccounts=" + this.compactUsersAccounts
                     + ", genResult=" + this.getGenResult() + ")";
         }
 
         public static class TestDataFuturesBuilder {
             private CompletableFuture<List<CoreSymbolSpecification>> coreSymbolSpecifications;
             private CompletableFuture<List<BitSet>> usersAccounts;
+            private CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> compactUsersAccounts;
             private CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> genResult;
 
             TestDataFuturesBuilder() {
@@ -193,19 +242,26 @@ public final class ExchangeTestContainer implements AutoCloseable {
                 return this;
             }
 
+            public ExchangeTestContainer.TestDataFutures.TestDataFuturesBuilder compactUsersAccounts(CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> compactUsersAccounts) {
+                this.compactUsersAccounts = compactUsersAccounts;
+                return this;
+            }
+
             public ExchangeTestContainer.TestDataFutures.TestDataFuturesBuilder genResult(CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> genResult) {
                 this.genResult = genResult;
                 return this;
             }
 
             public ExchangeTestContainer.TestDataFutures build() {
-                return new ExchangeTestContainer.TestDataFutures(this.coreSymbolSpecifications, this.usersAccounts, this.genResult);
+                return new ExchangeTestContainer.TestDataFutures(
+                        this.coreSymbolSpecifications, this.usersAccounts, this.compactUsersAccounts, this.genResult);
             }
 
             @Override
             public String toString() {
                 return "ExchangeTestContainer.TestDataFutures.TestDataFuturesBuilder(coreSymbolSpecifications=" + this.coreSymbolSpecifications
                         + ", usersAccounts=" + this.usersAccounts
+                        + ", compactUsersAccounts=" + this.compactUsersAccounts
                         + ", genResult=" + this.genResult + ")";
             }
         }
@@ -325,29 +381,79 @@ public final class ExchangeTestContainer implements AutoCloseable {
 
         // calculate max amount can transfer to each account so that it is not possible to get long overflow
         final IntLongHashMap accountsNumPerCurrency = new IntLongHashMap();
-        userCurrencies.forEach(accounts -> accounts.stream().forEach(currency -> accountsNumPerCurrency.addToValue(currency, 1)));
+        for (int i = 0, n = userCurrencies.size(); i < n; i++) {
+            final BitSet accounts = userCurrencies.get(i);
+            for (int currency = accounts.nextSetBit(0); currency >= 0; currency = accounts.nextSetBit(currency + 1)) {
+                accountsNumPerCurrency.addToValue(currency, 1);
+            }
+        }
         final IntLongHashMap amountPerAccount = new IntLongHashMap();
         accountsNumPerCurrency.forEachKeyValue((currency, numAcc) -> amountPerAccount.put(currency, Long.MAX_VALUE / (numAcc + 1)));
-        // amountPerAccount.forEachKeyValue((k, v) -> log.debug("{}={}", k, v));
 
         createUserAccountsRegular(userCurrencies, amountPerAccount);
+    }
+
+    public final void userAccountsInit(final UserCurrencyAccountsGenerator.CompactUserAccounts userCurrencies) {
+        final int[] currencyCodes = userCurrencies.getSortedCurrencyCodes();
+        final long[] masks = userCurrencies.getUserMasks();
+        final int numCurrencies = currencyCodes.length;
+        final long[] accountsNumPerCurrency = new long[numCurrencies];
+        for (int i = 0; i < masks.length; i++) {
+            long m = masks[i];
+            while (m != 0L) {
+                final int bit = Long.numberOfTrailingZeros(m);
+                accountsNumPerCurrency[bit]++;
+                m &= m - 1L;
+            }
+        }
+        final long[] amountPerCurrency = new long[numCurrencies];
+        for (int i = 0; i < numCurrencies; i++) {
+            if (accountsNumPerCurrency[i] > 0) {
+                amountPerCurrency[i] = Long.MAX_VALUE / (accountsNumPerCurrency[i] + 1);
+            }
+        }
+
+        final int numUsers = masks.length - 1;
+        for (int uid = 1; uid <= numUsers; uid++) {
+            final long uidHi = TestConstants.uidHiOf(uid);
+            final long uidLo = TestConstants.uidLoOf(uid);
+            api.createUser(0, 0L, 0L, uidHi, uidLo);
+            long m = masks[uid];
+            while (m != 0L) {
+                final int bit = Long.numberOfTrailingZeros(m);
+                api.balanceAdjustment(
+                        0, 0L, 0L,
+                        uidHi, uidLo,
+                        getRandomTransactionId(),
+                        currencyCodes[bit],
+                        amountPerCurrency[bit],
+                        BalanceAdjustmentType.ADJUSTMENT);
+                m &= m - 1L;
+            }
+        }
+
+        api.submitCommandAsync(ApiNop.builder().build()).join();
     }
 
 
     private void createUserAccountsRegular(List<BitSet> userCurrencies, IntLongHashMap amountPerAccount) {
         final int numUsers = userCurrencies.size() - 1;
 
-        IntStream.rangeClosed(1, numUsers).forEach(uid -> {
-            final UUID userUid = TestConstants.uidOf(uid);
-            api.submitCommand(ApiAddUser.builder().uid(userUid).build());
-            userCurrencies.get(uid).stream().forEach(currency ->
-                    api.submitCommand(ApiAdjustUserBalance.builder()
-                            .uid(userUid)
-                            .transactionId(getRandomTransactionId())
-                            .amount(amountPerAccount.get(currency))
-                            .currency(currency)
-                            .build()));
-        });
+        for (int uid = 1; uid <= numUsers; uid++) {
+            final long uidHi = TestConstants.uidHiOf(uid);
+            final long uidLo = TestConstants.uidLoOf(uid);
+            api.createUser(0, 0L, 0L, uidHi, uidLo);
+            final BitSet accounts = userCurrencies.get(uid);
+            for (int currency = accounts.nextSetBit(0); currency >= 0; currency = accounts.nextSetBit(currency + 1)) {
+                api.balanceAdjustment(
+                        0, 0L, 0L,
+                        uidHi, uidLo,
+                        getRandomTransactionId(),
+                        currency,
+                        amountPerAccount.get(currency),
+                        BalanceAdjustmentType.ADJUSTMENT);
+            }
+        }
 
         api.submitCommandAsync(ApiNop.builder().build()).join();
     }
@@ -475,10 +581,18 @@ public final class ExchangeTestContainer implements AutoCloseable {
         }
 
         // create accounts and deposit initial funds
-        final List<BitSet> userAccounts = testDataFutures.usersAccounts.join();
-        log.info("Loading {} users having {} accounts...", userAccounts.size(), userAccounts.stream().mapToInt(BitSet::cardinality).sum());
-        try (ExecutionTime ignore = new ExecutionTime(t -> log.debug("Loaded all users in {}", t))) {
-            userAccountsInit(userAccounts);
+        if (testDataFutures.compactUsersAccounts != null) {
+            final UserCurrencyAccountsGenerator.CompactUserAccounts userAccounts = testDataFutures.compactUsersAccounts.join();
+            log.info("Loading {} users having {} accounts...", userAccounts.numUsers(), userAccounts.totalAccounts());
+            try (ExecutionTime ignore = new ExecutionTime(t -> log.debug("Loaded all users in {}", t))) {
+                userAccountsInit(userAccounts);
+            }
+        } else {
+            final List<BitSet> userAccounts = testDataFutures.usersAccounts.join();
+            log.info("Loading {} users having {} accounts...", userAccounts.size() - 1, userAccounts.stream().mapToInt(BitSet::cardinality).sum());
+            try (ExecutionTime ignore = new ExecutionTime(t -> log.debug("Loaded all users in {}", t))) {
+                userAccountsInit(userAccounts);
+            }
         }
 
         final List<ApiCommand> apiCommandsFill = testDataFutures.genResult.join().getApiCommandsFill().join();
@@ -496,7 +610,11 @@ public final class ExchangeTestContainer implements AutoCloseable {
         addSymbols(testDataFutures.coreSymbolSpecifications.join());
 
         // create accounts and deposit initial funds
-        userAccountsInit(testDataFutures.usersAccounts.join());
+        if (testDataFutures.compactUsersAccounts != null) {
+            userAccountsInit(testDataFutures.compactUsersAccounts.join());
+        } else {
+            userAccountsInit(testDataFutures.usersAccounts.join());
+        }
 
         getApi().submitCommandsSync(testDataFutures.genResult.join().getApiCommandsFill().join());
     }
@@ -511,13 +629,12 @@ public final class ExchangeTestContainer implements AutoCloseable {
      * @return result from test lambda
      */
     public <V> V executeTestingThread(final Callable<V> test) {
-        try {
-            final ExecutorService executor = Executors.newSingleThreadExecutor(threadFactory);
-            final V result = executor.submit(test).get();
-            executor.shutdown();
-            executor.awaitTermination(3000, TimeUnit.SECONDS);
-            return result;
-        } catch (ExecutionException | InterruptedException ex) {
+        try (ExecutorService executor = Executors.newSingleThreadExecutor(threadFactory)) {
+            return executor.submit(test).get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(ex);
+        } catch (ExecutionException ex) {
             throw new RuntimeException(ex);
         }
     }

@@ -64,30 +64,6 @@ final class OrderCommandFrame {
     private OrderCommandFrame() {
     }
 
-    static void resetCommand(final OrderCommand cmd) {
-        cmd.command = null;
-        cmd.orderIdHi = 0L;
-        cmd.orderIdLo = 0L;
-        cmd.symbol = 0;
-        cmd.price = 0L;
-        cmd.size = 0L;
-        cmd.orderTakerFee = -1L;
-        cmd.orderMakerFee = -1L;
-        cmd.reserveBidPrice = 0L;
-        cmd.action = null;
-        cmd.orderType = null;
-        cmd.uidHi = 0L;
-        cmd.uidLo = 0L;
-        cmd.timestamp = 0L;
-        cmd.expireAt = 0L;
-        cmd.userCookie = 0;
-        cmd.eventsGroup = 0L;
-        cmd.serviceFlags = 0;
-        cmd.resultCode = CommandResultCode.NEW;
-        cmd.matcherEvent = null;
-        cmd.marketData = null;
-    }
-
     static void encode(final Revelator revelator, final long payloadPosition, final OrderCommand src) {
         final long cmdCode = src.command.getCode() & 0xFFL;
         final long actionCode = src.action == null ? 0xFFL : (src.action.getCode() & 0xFFL);

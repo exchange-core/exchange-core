@@ -15,11 +15,12 @@
  */
 package exchange.core2.tests.util;
 
+import exchange.core2.core.common.api.ApiPlaceOrder;
 import exchange.core2.core.orderbook.IOrderBook;
 import org.eclipse.collections.impl.map.mutable.primitive.IntIntHashMap;
 
 import java.util.*;
-import java.util.function.UnaryOperator;
+import java.util.function.IntFunction;
 
 public final class TestOrdersGeneratorSession {
 
@@ -33,7 +34,7 @@ public final class TestOrdersGeneratorSession {
     public final boolean avalancheIOC;
 
     public final int numUsers;
-    public final UnaryOperator<Integer> uidMapper;
+    public final IntFunction<UUID> uidMapper;
 
     public final int symbol;
 
@@ -41,12 +42,8 @@ public final class TestOrdersGeneratorSession {
 
     public final IntIntHashMap orderPrices = new IntIntHashMap();
     public final IntIntHashMap orderSizes = new IntIntHashMap();
-    public final Map<Integer, Integer> orderUids = new LinkedHashMap<>();
-
-    public final List<Integer> orderBookSizeAskStat = new ArrayList<>();
-    public final List<Integer> orderBookSizeBidStat = new ArrayList<>();
-    public final List<Integer> orderBookNumOrdersAskStat = new ArrayList<>();
-    public final List<Integer> orderBookNumOrdersBidStat = new ArrayList<>();
+    // Keep the immutable identifiers only while the order is resting. Iteration order determines the seeded workload.
+    public final Map<Integer, ApiPlaceOrder> activeOrders = new LinkedHashMap<>();
 
     public final long minPrice;
     public final long maxPrice;
@@ -74,20 +71,29 @@ public final class TestOrdersGeneratorSession {
 
     public Integer filledAtSeq = null;
 
-    // statistics (updated every 256 orders)
+    // Statistics for controlling the order book size
     public int lastOrderBookOrdersSizeAsk = 0;
     public int lastOrderBookOrdersSizeBid = 0;
     public long lastTotalVolumeAsk = 0;
     public long lastTotalVolumeBid = 0;
 
-//    public SingleWriterRecorder hdrRecorder = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
+    void reduceSize(int orderId, long size) {
+        final int remaining = orderSizes.addToValue(orderId, -Math.toIntExact(size));
+        if (remaining < 0) {
+            throw new IllegalStateException("Incorrect filled size for order " + orderId);
+        }
+        if (remaining == 0) {
+            orderSizes.remove(orderId);
+            orderPrices.remove(orderId);
+        }
+    }
 
     public TestOrdersGeneratorSession(IOrderBook orderBook,
                                       int transactionsNumber,
                                       int targetOrderBookOrdersHalf,
                                       boolean avalancheIOC,
                                       int numUsers,
-                                      UnaryOperator<Integer> uidMapper,
+                                      IntFunction<UUID> uidMapper,
                                       int symbol,
                                       boolean enableSlidingPrice,
                                       int seed) {

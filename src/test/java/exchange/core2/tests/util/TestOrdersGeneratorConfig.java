@@ -26,6 +26,7 @@ public class TestOrdersGeneratorConfig {
     final List<CoreSymbolSpecification> coreSymbolSpecifications;
     final int totalTransactionsNumber;
     final List<BitSet> usersAccounts;
+    final UserCurrencyAccountsGenerator.CompactUserAccounts compactUsersAccounts;
     final int targetOrderBookOrdersTotal;
     final int seed;
     final boolean avalancheIOC;
@@ -52,9 +53,22 @@ public class TestOrdersGeneratorConfig {
             int seed,
             boolean avalancheIOC,
             PreFillMode preFillMode) {
+        this(coreSymbolSpecifications, totalTransactionsNumber, usersAccounts, null, targetOrderBookOrdersTotal, seed, avalancheIOC, preFillMode);
+    }
+
+    public TestOrdersGeneratorConfig(
+            List<CoreSymbolSpecification> coreSymbolSpecifications,
+            int totalTransactionsNumber,
+            List<BitSet> usersAccounts,
+            UserCurrencyAccountsGenerator.CompactUserAccounts compactUsersAccounts,
+            int targetOrderBookOrdersTotal,
+            int seed,
+            boolean avalancheIOC,
+            PreFillMode preFillMode) {
         this.coreSymbolSpecifications = coreSymbolSpecifications;
         this.totalTransactionsNumber = totalTransactionsNumber;
         this.usersAccounts = usersAccounts;
+        this.compactUsersAccounts = compactUsersAccounts;
         this.targetOrderBookOrdersTotal = targetOrderBookOrdersTotal;
         this.seed = seed;
         this.avalancheIOC = avalancheIOC;
@@ -77,6 +91,10 @@ public class TestOrdersGeneratorConfig {
         return this.usersAccounts;
     }
 
+    public UserCurrencyAccountsGenerator.CompactUserAccounts getCompactUsersAccounts() {
+        return this.compactUsersAccounts;
+    }
+
     public int getTargetOrderBookOrdersTotal() {
         return this.targetOrderBookOrdersTotal;
     }
@@ -97,6 +115,7 @@ public class TestOrdersGeneratorConfig {
         private List<CoreSymbolSpecification> coreSymbolSpecifications;
         private int totalTransactionsNumber;
         private List<BitSet> usersAccounts;
+        private UserCurrencyAccountsGenerator.CompactUserAccounts compactUsersAccounts;
         private int targetOrderBookOrdersTotal;
         private int seed;
         private boolean avalancheIOC;
@@ -117,6 +136,11 @@ public class TestOrdersGeneratorConfig {
 
         public TestOrdersGeneratorConfigBuilder usersAccounts(List<BitSet> usersAccounts) {
             this.usersAccounts = usersAccounts;
+            return this;
+        }
+
+        public TestOrdersGeneratorConfigBuilder compactUsersAccounts(UserCurrencyAccountsGenerator.CompactUserAccounts compactUsersAccounts) {
+            this.compactUsersAccounts = compactUsersAccounts;
             return this;
         }
 
@@ -145,6 +169,7 @@ public class TestOrdersGeneratorConfig {
                     this.coreSymbolSpecifications,
                     this.totalTransactionsNumber,
                     this.usersAccounts,
+                    this.compactUsersAccounts,
                     this.targetOrderBookOrdersTotal,
                     this.seed,
                     this.avalancheIOC,
