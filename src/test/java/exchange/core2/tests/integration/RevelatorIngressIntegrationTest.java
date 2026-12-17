@@ -76,6 +76,7 @@ class RevelatorIngressIntegrationTest {
     @Test
     void nestedSingleAndBatchPublicationsKeepTheirOrdinalAndResponse() throws Exception {
         verifyNestedPublications(PipelineType.DISRUPTOR);
+        verifyNestedPublications(PipelineType.DISRUPTOR_SINGLE);
         verifyNestedPublications(PipelineType.REVELATOR);
     }
 
@@ -108,8 +109,13 @@ class RevelatorIngressIntegrationTest {
 
     @Test
     void nestedBurstLargerThanRingBecomesVisibleAfterOuterCallback() throws Exception {
+        verifyNestedBurst(PipelineType.REVELATOR);
+        verifyNestedBurst(PipelineType.DISRUPTOR_SINGLE);
+    }
+
+    private void verifyNestedBurst(PipelineType type) throws Exception {
         final var observed = new CountDownLatch(1);
-        final var core = start(PipelineType.REVELATOR, SerializationConfiguration.DEFAULT, (c, s) -> observed.countDown());
+        final var core = start(type, SerializationConfiguration.DEFAULT, (c, s) -> observed.countDown());
         final List<CompletableFuture<CommandResultCode>> replies = new ArrayList<>();
         try {
             core.getApi().groupingControl(0, 1, seq -> {

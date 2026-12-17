@@ -46,10 +46,10 @@ public final class UserCurrencyAccountsGenerator {
         final Random rand = new Random(1);
 
         final RealDistribution paretoDistribution = new ParetoDistribution(new JDKRandomGenerator(0), 1, 1.5);
-        final int[] currencyCodes = currencies.stream().mapToInt(i -> i).toArray();
+        final int[] currencyCodes = currencyCodes(accountsToCreate, currencies);
 
         int totalAccountsQuota = accountsToCreate;
-        do {
+        while (totalAccountsQuota > 0) {
             // TODO prefer some currencies more
             final int accountsToOpen = Math.min(Math.min(1 + (int) paretoDistribution.sample(), currencyCodes.length), totalAccountsQuota);
             final BitSet bitSet = new BitSet();
@@ -63,10 +63,18 @@ public final class UserCurrencyAccountsGenerator {
 
 //            log.debug("{}", bitSet);
 
-        } while (totalAccountsQuota > 0);
+        }
 
         log.debug("Generated {} users with {} accounts up to {} different currencies in {}", result.size(), accountsToCreate, currencies.size(), executionTime.getTimeFormatted());
         return result;
+    }
+
+    private static int[] currencyCodes(final int accountsToCreate, final Collection<Integer> currencies) {
+        if (accountsToCreate < 0 || (accountsToCreate > 0 && currencies.isEmpty())) {
+            throw new IllegalArgumentException("Invalid account count or empty currency set");
+        }
+        // Never request more distinct accounts than the sampling pool can provide.
+        return currencies.stream().mapToInt(Integer::intValue).distinct().toArray();
     }
 
     /**
@@ -107,7 +115,7 @@ public final class UserCurrencyAccountsGenerator {
 
         public int[] createUserListForSymbol(final CoreSymbolSpecification spec, final int symbolMessagesExpected) {
             final int quoteBit = Arrays.binarySearch(sortedCurrencyCodes, spec.quoteCurrency);
-            if (quoteBit < 0) {
+            if (quoteBit < 0 || numUsers() == 0) {
                 return new int[0];
             }
             long requiredMask = 1L << quoteBit;
@@ -164,8 +172,9 @@ public final class UserCurrencyAccountsGenerator {
         log.debug("Generating users (compact) with {} accounts ({} currencies)...", accountsToCreate, currencies.size());
         final ExecutionTime executionTime = new ExecutionTime();
 
-        final int[] rawCodes = currencies.stream().mapToInt(i -> i).toArray();
-        final int[] sortedCodes = Arrays.stream(rawCodes).distinct().sorted().toArray();
+        final int[] rawCodes = currencyCodes(accountsToCreate, currencies);
+        final int[] sortedCodes = rawCodes.clone();
+        Arrays.sort(sortedCodes);
         if (sortedCodes.length > Long.SIZE) {
             throw new IllegalArgumentException("CompactUserAccounts supports at most 64 distinct currencies, got " + sortedCodes.length);
         }
@@ -184,7 +193,7 @@ public final class UserCurrencyAccountsGenerator {
         final RealDistribution paretoDistribution = new ParetoDistribution(new JDKRandomGenerator(0), 1, 1.5);
 
         int totalAccountsQuota = accountsToCreate;
-        do {
+        while (totalAccountsQuota > 0) {
             final int accountsToOpen = Math.min(Math.min(1 + (int) paretoDistribution.sample(), sortedCodes.length), totalAccountsQuota);
             long mask = 0L;
             do {
@@ -197,7 +206,7 @@ public final class UserCurrencyAccountsGenerator {
                 masks = Arrays.copyOf(masks, masks.length + Math.max(16, masks.length >>> 1));
             }
             masks[size++] = mask;
-        } while (totalAccountsQuota > 0);
+        }
 
         final long[] trimmed = (size == masks.length) ? masks : Arrays.copyOf(masks, size);
         log.debug("Generated {} users with {} accounts up to {} different currencies in {}",
@@ -206,6 +215,10 @@ public final class UserCurrencyAccountsGenerator {
     }
 
     public static int[] createUserListForSymbol(final List<BitSet> users2currencies, final CoreSymbolSpecification spec, int symbolMessagesExpected) {
+
+        if (users2currencies.size() <= 1) {
+            return new int[0];
+        }
 
         // Target one eligible user per five expected commands, with a minimum target of two if the pool allows.
         int numUsersToSelect = Math.min(users2currencies.size(), Math.max(2, symbolMessagesExpected / 5));

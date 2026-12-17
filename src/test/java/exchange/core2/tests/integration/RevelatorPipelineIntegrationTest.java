@@ -340,6 +340,7 @@ class RevelatorPipelineIntegrationTest {
     @Timeout(30)
     void rejectsCommandsAfterShutdown() throws Exception {
         verifyRejectsAfterShutdown(PipelineType.REVELATOR);
+        verifyRejectsAfterShutdown(PipelineType.DISRUPTOR);
         verifyRejectsAfterShutdown(PipelineType.DISRUPTOR_SINGLE);
     }
 

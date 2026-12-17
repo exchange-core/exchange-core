@@ -15,6 +15,8 @@
  */
 package exchange.core2.tests.util;
 
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.Iterables;
 import exchange.core2.core.common.*;
 import exchange.core2.core.common.api.*;
@@ -37,9 +39,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.BiFunction;
 import java.util.function.LongConsumer;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 import java.util.stream.DoubleStream;
 
 import static exchange.core2.tests.util.TestConstants.SYMBOLSPEC_EUR_USD;
@@ -90,74 +92,48 @@ public final class TestOrdersGenerator {
                     final int[] uidsAvailableForSymbol = compactUsersAccounts != null
                             ? compactUsersAccounts.createUserListForSymbol(spec, commandsNum)
                             : UserCurrencyAccountsGenerator.createUserListForSymbol(usersAccounts, spec, commandsNum);
-                    return generateApiCommands(commandsNum, orderBookSizeTarget, uidsAvailableForSymbol, spec.symbolId, false, config.avalancheIOC, sharedProgressLogger, seed);
+                    return generateApiCommands(commandsNum, orderBookSizeTarget, uidsAvailableForSymbol,
+                            spec.symbolId, config.avalancheIOC, sharedProgressLogger, seed);
                 }));
             }
 
             futures.forEach((symbol, future) -> {
                 try {
                     final SymbolApiGenResult symRes = future.get();
-                    genResults.put(symbol, GenResult.builder()
-                            .commandsFill(Collections.emptyList())
-                            .commandsBenchmark(Collections.emptyList())
-                            .finalOrderbookHash(symRes.finalOrderbookHash)
-                            .finalOrderBookSnapshot(symRes.finalOrderBookSnapshot)
-                            .build());
-                    fillLists.add(symRes.apiCommandsFill);
-                    benchmarkLists.add(symRes.apiCommandsBenchmark);
+                    genResults.put(symbol, symRes.result);
+                    fillLists.add(symRes.commands.fill);
+                    benchmarkLists.add(symRes.commands.benchmark);
                 } catch (InterruptedException | ExecutionException ex) {
                     throw new IllegalStateException("Exception while generating commands for symbol " + symbol, ex);
                 }
             });
         }
 
-        int benchmarkCmdSize = 0;
-        for (final List<ApiCommand> list : benchmarkLists) {
-            benchmarkCmdSize += list.size();
+        final List<ApiCommand> apiCommandsFill = mergeApiCommands(fillLists, config.seed);
+        final List<ApiCommand> apiCommandsBenchmark = mergeApiCommands(benchmarkLists, config.seed);
+        if (log.isInfoEnabled() && !apiCommandsBenchmark.isEmpty()) {
+            printApiStatistics(apiCommandsBenchmark);
         }
-
-        final CompletableFuture<List<ApiCommand>> apiCommandsFill = mergeApiCommands(fillLists, config.seed, false);
-        final CompletableFuture<List<ApiCommand>> apiCommandsBenchmark = mergeApiCommands(benchmarkLists, config.seed, true);
 
         return MultiSymbolGenResult.builder()
                 .genResults(genResults)
-                .apiCommandsFill(apiCommandsFill)
-                .apiCommandsBenchmark(apiCommandsBenchmark)
-                .benchmarkCommandsSize(benchmarkCmdSize)
+                .apiCommandsFill(CompletableFuture.completedFuture(apiCommandsFill))
+                .apiCommandsBenchmark(CompletableFuture.completedFuture(apiCommandsBenchmark))
+                .benchmarkCommandsSize(apiCommandsBenchmark.size())
                 .build();
     }
 
-    private record SymbolApiGenResult(
-            L2MarketData finalOrderBookSnapshot,
-            int finalOrderbookHash,
-            List<ApiCommand> apiCommandsFill,
-            List<ApiCommand> apiCommandsBenchmark) {
+    private record CommandLists<T>(List<T> fill, List<T> benchmark) {
+        CommandLists(int fillCount, int benchmarkCount) {
+            this(new ArrayList<>(fillCount), new ArrayList<>(benchmarkCount));
+        }
     }
 
-    private static CompletableFuture<List<ApiCommand>> mergeApiCommands(
-            final List<List<ApiCommand>> commandsLists,
-            final long seed,
-            final boolean takeBenchmark) {
+    private record SymbolApiGenResult(GenResult result, CommandLists<ApiCommand> commands) {
+    }
 
-        int totalCount = 0;
-        for (final List<ApiCommand> list : commandsLists) {
-            totalCount += list.size();
-        }
-
-        log.debug("Merging {} commands for {} symbols ({})...",
-                totalCount, commandsLists.size(), takeBenchmark ? "benchmark" : "preFill");
-
-        final List<ApiCommand> merged = commandsLists.size() == 1
-                ? commandsLists.get(0)
-                : RandomCollectionsMerger.mergeCollections(commandsLists, seed);
-
-        final CompletableFuture<List<ApiCommand>> resultFuture = CompletableFuture.completedFuture(merged);
-
-        if (takeBenchmark) {
-            CompletableFuture.runAsync(() -> printApiStatistics(merged));
-        }
-
-        return resultFuture;
+    private static List<ApiCommand> mergeApiCommands(final List<List<ApiCommand>> lists, final long seed) {
+        return lists.size() == 1 ? lists.getFirst() : RandomCollectionsMerger.mergeCollections(lists, seed);
     }
 
     public static double[] createWeightedDistribution(int size, int seed) {
@@ -191,105 +167,84 @@ public final class TestOrdersGenerator {
         };
     }
 
-    /**
-     * Generates {@link ApiCommand} lists directly while driving the local reference book with a single reused
-     * {@link OrderCommand}, avoiding intermediate {@link OrderCommand} lists, builder objects and duplicate {@link UUID}s.
-     * Produces the exact same command stream and final order book state as {@link #generateCommands} + {@link #convertToApiCommand}.
-     */
     private static SymbolApiGenResult generateApiCommands(
+            final int benchmarkCount, final int fillCount, final int[] uids, final int symbol,
+            final boolean avalancheIOC, final LongConsumer progress, final int seed) {
+
+        final Supplier<TestOrdersGeneratorSession> newSession = () -> {
+            final UUID[] cachedUsers = new UUID[uids.length];
+            return new TestOrdersGeneratorSession(
+                    new OrderBookNaiveImpl(SYMBOLSPEC_EUR_USD, LoggingConfiguration.DEFAULT),
+                    benchmarkCount, fillCount / 2, avalancheIOC, uids.length, index -> {
+                        if (cachedUsers[index] == null) {
+                            cachedUsers[index] = TestConstants.uidOf(uids[index]);
+                        }
+                        return cachedUsers[index];
+                    }, symbol, false, seed);
+        };
+
+        final TestOrdersGeneratorSession session = newSession.get();
+        final CommandLists<ApiCommand> commands = generate(session, fillCount, progress, (api, _) -> api);
+        // Benchmarks only need the snapshot and API stream. Recreate the mutable per-symbol commands
+        // from the same seed on first use, without retaining a second copy of every command.
+        final GenResult result = new GenResult(session.orderBook, fillCount + benchmarkCount, () ->
+                generate(newSession.get(), fillCount, _ -> {}, (_, cmd) -> cmd.copy()));
+        return new SymbolApiGenResult(result, commands);
+    }
+
+    public static GenResult generateCommands(
             final int benchmarkTransactionsNumber,
             final int targetOrderBookOrders,
-            final int[] uidsAvailableForSymbol,
+            final int numUsers,
+            final UnaryOperator<Integer> uidMapper,
             final int symbol,
             final boolean enableSlidingPrice,
             final boolean avalancheIOC,
             final LongConsumer asyncProgressConsumer,
             final int seed) {
 
-        final IOrderBook orderBook = new OrderBookNaiveImpl(SYMBOLSPEC_EUR_USD, LoggingConfiguration.DEFAULT);
-        final int numUsers = uidsAvailableForSymbol.length;
-
-        // Store (uidIdx + 1) in session.orderUids (always >= 1) so user UUIDs can be looked up from cachedUserUuids in O(1).
         final TestOrdersGeneratorSession session = new TestOrdersGeneratorSession(
-                orderBook,
-                benchmarkTransactionsNumber,
-                targetOrderBookOrders / 2, // asks + bids
-                avalancheIOC,
-                numUsers,
-                UID_PLAIN_MAPPER,
-                symbol,
-                enableSlidingPrice,
-                seed);
-
-        final UUID[] cachedUserUuids = new UUID[numUsers];
-        final ArrayList<UUID> orderUuids = new ArrayList<>(targetOrderBookOrders + benchmarkTransactionsNumber / 5 + 16);
-        orderUuids.add(null); // orderId seq starts at 1
-
-        final List<ApiCommand> commandsFill = new ArrayList<>(targetOrderBookOrders);
-        final List<ApiCommand> commandsBenchmark = new ArrayList<>(benchmarkTransactionsNumber);
-
-        final OrderCommand scratchCmd = new OrderCommand();
-        scratchCmd.symbol = symbol;
-
-        int nextSizeCheck = Math.min(CHECK_ORDERBOOK_STAT_EVERY_NTH_COMMAND, targetOrderBookOrders + 1);
-        final int totalCommandsNumber = benchmarkTransactionsNumber + targetOrderBookOrders;
-        int lastProgressReported = 0;
-
-        for (int i = 0; i < totalCommandsNumber; i++) {
-
-            final boolean fillInProgress = i < targetOrderBookOrders;
-            final ApiCommand apiCmd;
-
-            if (fillInProgress) {
-                apiCmd = generateRandomGtcApiOrder(session, uidsAvailableForSymbol, cachedUserUuids, orderUuids, scratchCmd);
-                commandsFill.add(apiCmd);
-            } else {
-                apiCmd = generateRandomApiOrder(session, uidsAvailableForSymbol, cachedUserUuids, orderUuids, scratchCmd);
-                commandsBenchmark.add(apiCmd);
-            }
-
-            scratchCmd.resultCode = CommandResultCode.VALID_FOR_MATCHING_ENGINE;
-            scratchCmd.symbol = session.symbol;
-
-            final CommandResultCode resultCode = IOrderBook.processCommand(orderBook, scratchCmd);
-            if (resultCode != CommandResultCode.SUCCESS) {
-                throw new IllegalStateException("Unsuccessful result code: " + resultCode + " for " + scratchCmd);
-            }
-
-            // process and cleanup matcher events
-            scratchCmd.processMatcherEvents(ev -> matcherTradeEventEventHandler(session, ev, scratchCmd));
-            scratchCmd.matcherEvent = null;
-            scratchCmd.marketData = null;
-
-            if (i >= nextSizeCheck) {
-                nextSizeCheck += Math.min(CHECK_ORDERBOOK_STAT_EVERY_NTH_COMMAND, targetOrderBookOrders + 1);
-                updateOrderBookSizeStat(session);
-            }
-
-            if (i % 10000 == 9999) {
-                asyncProgressConsumer.accept(i - lastProgressReported);
-                lastProgressReported = i;
-            }
-        }
-
-        asyncProgressConsumer.accept(totalCommandsNumber - lastProgressReported);
-        updateOrderBookSizeStat(session);
-
-        final L2MarketData l2MarketData = orderBook.getL2MarketDataSnapshot(Integer.MAX_VALUE);
-
-        return new SymbolApiGenResult(l2MarketData, orderBook.stateHash(), commandsFill, commandsBenchmark);
+                new OrderBookNaiveImpl(SYMBOLSPEC_EUR_USD, LoggingConfiguration.DEFAULT),
+                benchmarkTransactionsNumber, targetOrderBookOrders / 2, avalancheIOC, numUsers,
+                i -> TestConstants.uidOf(uidMapper.apply(i)), symbol, enableSlidingPrice, seed);
+        final CommandLists<OrderCommand> commands = generate(session, targetOrderBookOrders, asyncProgressConsumer,
+                (_, cmd) -> cmd.copy());
+        return new GenResult(session.orderBook, targetOrderBookOrders + benchmarkTransactionsNumber, () -> commands);
     }
 
-    private static UUID cachedUserUuid(final int storedUid,
-                                       final int[] uidsAvailableForSymbol,
-                                       final UUID[] cachedUserUuids) {
-        final int idx = storedUid - 1;
-        UUID uuid = cachedUserUuids[idx];
-        if (uuid == null) {
-            uuid = TestConstants.uidOf(uidsAvailableForSymbol[idx]);
-            cachedUserUuids[idx] = uuid;
+    // Both consumers use the same random decisions and reference book. Only the legacy format needs
+    // a distinct OrderCommand per entry, including the settlement fields populated during matching.
+    private static <T> CommandLists<T> generate(final TestOrdersGeneratorSession session, final int fillCount,
+                                                 final LongConsumer progress, final BiFunction<ApiCommand, OrderCommand, T> output) {
+        final CommandLists<T> commands = new CommandLists<>(fillCount, session.transactionsNumber);
+        final int checkInterval = Math.min(CHECK_ORDERBOOK_STAT_EVERY_NTH_COMMAND, fillCount + 1);
+        final int total = fillCount + session.transactionsNumber;
+        final OrderCommand cmd = new OrderCommand();
+        for (int i = 0; i < total; i++) {
+            cmd.resetForReuse();
+            cmd.symbol = session.symbol;
+            final boolean prefill = i < fillCount;
+            final ApiCommand api = prefill ? generateRandomGtcApiOrder(session, cmd) : generateRandomApiOrder(session, cmd);
+            cmd.resultCode = CommandResultCode.VALID_FOR_MATCHING_ENGINE;
+            final CommandResultCode result = IOrderBook.processCommand(session.orderBook, cmd);
+            if (result != CommandResultCode.SUCCESS) {
+                throw new IllegalStateException("Unsuccessful result code: " + result + " for " + cmd);
+            }
+            for (MatcherTradeEvent event = cmd.matcherEvent; event != null; event = event.nextEvent) {
+                matcherTradeEventEventHandler(session, event, cmd);
+            }
+            cmd.matcherEvent = null;
+            cmd.marketData = null;
+            (prefill ? commands.fill : commands.benchmark).add(output.apply(api, cmd));
+            if (i > 0 && i % checkInterval == 0) {
+                updateOrderBookSizeStat(session);
+            }
+            if (i % 10_000 == 9_999) {
+                progress.accept(10_000);
+            }
         }
-        return uuid;
+        progress.accept(total % 10_000);
+        return commands;
     }
 
     private static void resetScratchForPlace(final OrderCommand cmd,
@@ -303,27 +258,14 @@ public final class TestOrdersGenerator {
         cmd.command = OrderCommandType.PLACE_ORDER;
         cmd.orderType = orderType;
         cmd.action = action;
-        cmd.orderIdHi = orderUuid.getMostSignificantBits();
-        cmd.orderIdLo = orderUuid.getLeastSignificantBits();
-        cmd.uidHi = userUuid.getMostSignificantBits();
-        cmd.uidLo = userUuid.getLeastSignificantBits();
+        cmd.setOrderId(orderUuid);
+        cmd.setUid(userUuid);
         cmd.price = price;
         cmd.reserveBidPrice = reserveBidPrice;
         cmd.size = size;
-        cmd.orderTakerFee = -1L;
-        cmd.orderMakerFee = -1L;
-        cmd.timestamp = 0L;
-        cmd.expireAt = 0L;
-        cmd.userCookie = 0;
-        cmd.matcherEvent = null;
-        cmd.marketData = null;
     }
 
-    private static ApiCommand generateRandomApiOrder(final TestOrdersGeneratorSession session,
-                                                     final int[] uidsAvailableForSymbol,
-                                                     final UUID[] cachedUserUuids,
-                                                     final ArrayList<UUID> orderUuids,
-                                                     final OrderCommand scratchCmd) {
+    private static ApiCommand generateRandomApiOrder(final TestOrdersGeneratorSession session, final OrderCommand scratchCmd) {
 
         final Random rand = session.rand;
 
@@ -357,53 +299,32 @@ public final class TestOrdersGenerator {
                 ? (requireFastFill ? 2 : 10)
                 : 40);
 
-        if (q < 2 || session.orderUids.isEmpty()) {
+        if (q < 2 || session.activeOrders.isEmpty()) {
             if (growOrders) {
-                return generateRandomGtcApiOrder(session, uidsAvailableForSymbol, cachedUserUuids, orderUuids, scratchCmd);
+                return generateRandomGtcApiOrder(session, scratchCmd);
             } else {
-                return generateRandomInstantApiOrder(session, uidsAvailableForSymbol, cachedUserUuids, orderUuids, scratchCmd);
+                return generateRandomInstantApiOrder(session, scratchCmd);
             }
         }
 
-        int size = Math.min(session.orderUids.size(), 512);
+        int size = Math.min(session.activeOrders.size(), 512);
 
         int randPos = rand.nextInt(size);
-        Iterator<Map.Entry<Integer, Integer>> iterator = session.orderUids.entrySet().iterator();
-
-        Map.Entry<Integer, Integer> rec = iterator.next();
+        final Iterator<Map.Entry<Integer, ApiPlaceOrder>> iterator = session.activeOrders.entrySet().iterator();
         for (int i = 0; i < randPos; i++) {
-            rec = iterator.next();
+            iterator.next();
         }
-        int orderId = rec.getKey();
-
-        int storedUid = rec.getValue();
-        if (storedUid == 0) {
-            throw new IllegalStateException();
-        }
-
-        final UUID orderUuid = orderUuids.get(orderId);
-        final UUID userUuid = cachedUserUuid(storedUid, uidsAvailableForSymbol, cachedUserUuids);
-
-        scratchCmd.orderIdHi = orderUuid.getMostSignificantBits();
-        scratchCmd.orderIdLo = orderUuid.getLeastSignificantBits();
-        scratchCmd.uidHi = userUuid.getMostSignificantBits();
-        scratchCmd.uidLo = userUuid.getLeastSignificantBits();
-        scratchCmd.action = null;
-        scratchCmd.orderType = null;
-        scratchCmd.reserveBidPrice = 0L;
-        scratchCmd.orderTakerFee = -1L;
-        scratchCmd.orderMakerFee = -1L;
-        scratchCmd.timestamp = 0L;
-        scratchCmd.expireAt = 0L;
-        scratchCmd.matcherEvent = null;
-        scratchCmd.marketData = null;
+        final Map.Entry<Integer, ApiPlaceOrder> rec = iterator.next();
+        final int orderId = rec.getKey();
+        final UUID orderUuid = rec.getValue().orderId;
+        final UUID userUuid = rec.getValue().uid;
+        scratchCmd.setOrderId(orderUuid);
+        scratchCmd.setUid(userUuid);
 
         if (q == 2) {
-            session.orderUids.remove(orderId);
+            session.activeOrders.remove(orderId);
             session.counterCancel++;
             scratchCmd.command = OrderCommandType.CANCEL_ORDER;
-            scratchCmd.price = 0L;
-            scratchCmd.size = 0L;
             return new ApiCancelOrder(orderUuid, userUuid, session.symbol);
 
         } else if (q == 3) {
@@ -412,7 +333,6 @@ public final class TestOrdersGenerator {
             int prevSize = session.orderSizes.get(orderId);
             int reduceBy = session.rand.nextInt(prevSize) + 1;
             scratchCmd.command = OrderCommandType.REDUCE_ORDER;
-            scratchCmd.price = 0L;
             scratchCmd.size = reduceBy;
             return new ApiReduceOrder(orderUuid, userUuid, session.symbol, reduceBy);
 
@@ -439,21 +359,16 @@ public final class TestOrdersGenerator {
 
             scratchCmd.command = OrderCommandType.MOVE_ORDER;
             scratchCmd.price = newPrice;
-            scratchCmd.size = 0L;
             return new ApiMoveOrder(orderUuid, newPrice, userUuid, session.symbol);
         }
     }
 
-    private static ApiCommand generateRandomGtcApiOrder(final TestOrdersGeneratorSession session,
-                                                        final int[] uidsAvailableForSymbol,
-                                                        final UUID[] cachedUserUuids,
-                                                        final ArrayList<UUID> orderUuids,
-                                                        final OrderCommand scratchCmd) {
+    private static ApiCommand generateRandomGtcApiOrder(final TestOrdersGeneratorSession session, final OrderCommand scratchCmd) {
 
         final Random rand = session.rand;
 
         final OrderAction action = (rand.nextInt(4) + session.priceDirection >= 2) ? OrderAction.BID : OrderAction.ASK;
-        final int storedUid = session.uidMapper.apply(rand.nextInt(session.numUsers));
+        final UUID userUuid = session.uidMapper.apply(rand.nextInt(session.numUsers));
         final int newOrderId = session.seq;
 
         final int dev = 1 + (int) (Math.pow(rand.nextDouble(), 2) * session.priceDeviation);
@@ -473,29 +388,25 @@ public final class TestOrdersGenerator {
 
         session.orderPrices.put(newOrderId, price);
         session.orderSizes.put(newOrderId, size);
-        session.orderUids.put(newOrderId, storedUid);
         session.counterPlaceLimit++;
         session.seq++;
 
         final UUID orderUuid = TestConstants.orderIdOf(newOrderId);
-        orderUuids.add(orderUuid);
-        final UUID userUuid = cachedUserUuid(storedUid, uidsAvailableForSymbol, cachedUserUuids);
         final long reserveBidPrice = action == OrderAction.BID ? session.maxPrice : 0L;
 
         resetScratchForPlace(scratchCmd, OrderType.GTC, action, orderUuid, userUuid, price, reserveBidPrice, size);
-        return new ApiPlaceOrder(price, size, orderUuid, action, OrderType.GTC, userUuid, session.symbol, 0, reserveBidPrice, -1L, -1L);
+        final ApiPlaceOrder order = new ApiPlaceOrder(price, size, orderUuid, action, OrderType.GTC,
+                userUuid, session.symbol, 0, reserveBidPrice, -1L, -1L);
+        session.activeOrders.put(newOrderId, order);
+        return order;
     }
 
-    private static ApiCommand generateRandomInstantApiOrder(final TestOrdersGeneratorSession session,
-                                                            final int[] uidsAvailableForSymbol,
-                                                            final UUID[] cachedUserUuids,
-                                                            final ArrayList<UUID> orderUuids,
-                                                            final OrderCommand scratchCmd) {
+    private static ApiCommand generateRandomInstantApiOrder(final TestOrdersGeneratorSession session, final OrderCommand scratchCmd) {
 
         final Random rand = session.rand;
 
         final OrderAction action = (rand.nextInt(4) + session.priceDirection >= 2) ? OrderAction.BID : OrderAction.ASK;
-        final int storedUid = session.uidMapper.apply(rand.nextInt(session.numUsers));
+        final UUID userUuid = session.uidMapper.apply(rand.nextInt(session.numUsers));
         final int newOrderId = session.seq;
 
         final long priceLimit = action == OrderAction.BID ? session.maxPrice : session.minPrice;
@@ -538,100 +449,9 @@ public final class TestOrdersGenerator {
         session.seq++;
 
         final UUID orderUuid = TestConstants.orderIdOf(newOrderId);
-        orderUuids.add(null); // instant orders never rest in the book
-        final UUID userUuid = cachedUserUuid(storedUid, uidsAvailableForSymbol, cachedUserUuids);
 
         resetScratchForPlace(scratchCmd, orderType, action, orderUuid, userUuid, priceOrBudget, reserveBidPrice, size);
         return new ApiPlaceOrder(priceOrBudget, size, orderUuid, action, orderType, userUuid, session.symbol, 0, reserveBidPrice, -1L, -1L);
-    }
-
-    public static GenResult generateCommands(
-            final int benchmarkTransactionsNumber,
-            final int targetOrderBookOrders,
-            final int numUsers,
-            final UnaryOperator<Integer> uidMapper,
-            final int symbol,
-            final boolean enableSlidingPrice,
-            final boolean avalancheIOC,
-            final LongConsumer asyncProgressConsumer,
-            final int seed) {
-
-        // TODO specify symbol type (for testing exchange-bid-move rejects)
-        final IOrderBook orderBook = new OrderBookNaiveImpl(SYMBOLSPEC_EUR_USD, LoggingConfiguration.DEFAULT);
-//        final IOrderBook orderBook = new OrderBookDirectImpl(SYMBOLSPEC_EUR_USD, ObjectsPool.createDefaultTestPool());
-
-        final TestOrdersGeneratorSession session = new TestOrdersGeneratorSession(
-                orderBook,
-                benchmarkTransactionsNumber,
-                targetOrderBookOrders / 2, // asks + bids
-                avalancheIOC,
-                numUsers,
-                uidMapper,
-                symbol,
-                enableSlidingPrice,
-                seed);
-
-        final List<OrderCommand> commandsFill = new ArrayList<>(targetOrderBookOrders);
-        final List<OrderCommand> commandsBenchmark = new ArrayList<>(benchmarkTransactionsNumber);
-
-        int nextSizeCheck = Math.min(CHECK_ORDERBOOK_STAT_EVERY_NTH_COMMAND, targetOrderBookOrders + 1);
-
-        final int totalCommandsNumber = benchmarkTransactionsNumber + targetOrderBookOrders;
-
-        int lastProgressReported = 0;
-
-        for (int i = 0; i < totalCommandsNumber; i++) {
-
-            final boolean fillInProgress = i < targetOrderBookOrders;
-
-            final OrderCommand cmd;
-
-            if (fillInProgress) {
-                cmd = generateRandomGtcOrder(session);
-                commandsFill.add(cmd);
-            } else {
-                cmd = generateRandomOrder(session);
-                commandsBenchmark.add(cmd);
-            }
-
-            cmd.resultCode = CommandResultCode.VALID_FOR_MATCHING_ENGINE;
-            cmd.symbol = session.symbol;
-            //log.debug("{}. {}", i, cmd);
-
-            final CommandResultCode resultCode = IOrderBook.processCommand(orderBook, cmd);
-            if (resultCode != CommandResultCode.SUCCESS) {
-                throw new IllegalStateException("Unsuccessful result code: " + resultCode + " for " + cmd);
-            }
-
-            // process and cleanup matcher events
-            cmd.processMatcherEvents(ev -> matcherTradeEventEventHandler(session, ev, cmd));
-            cmd.matcherEvent = null;
-
-            if (i >= nextSizeCheck) {
-
-                nextSizeCheck += Math.min(CHECK_ORDERBOOK_STAT_EVERY_NTH_COMMAND, targetOrderBookOrders + 1);
-
-                updateOrderBookSizeStat(session);
-            }
-
-            if (i % 10000 == 9999) {
-                asyncProgressConsumer.accept(i - lastProgressReported);
-                lastProgressReported = i;
-            }
-        }
-
-        asyncProgressConsumer.accept(totalCommandsNumber - lastProgressReported);
-
-        updateOrderBookSizeStat(session);
-
-        final L2MarketData l2MarketData = orderBook.getL2MarketDataSnapshot(Integer.MAX_VALUE);
-
-        return GenResult.builder()
-                .commandsBenchmark(commandsBenchmark)
-                .commandsFill(commandsFill)
-                .finalOrderbookHash(orderBook.stateHash())
-                .finalOrderBookSnapshot(l2MarketData)
-                .build();
     }
 
     private static void updateOrderBookSizeStat(TestOrdersGeneratorSession session) {
@@ -655,15 +475,12 @@ public final class TestOrdersGenerator {
             if (ev.activeOrderCompleted) {
                 session.numCompleted++;
             }
+            final int matchedOrderId = (int) TestConstants.orderSeqOf(ev.matchedOrderIdLo);
             if (ev.matchedOrderCompleted) {
-                session.orderUids.remove((int) TestConstants.orderSeqOf(ev.matchedOrderIdLo));
+                session.activeOrders.remove(matchedOrderId);
                 session.numCompleted++;
             }
-
-            // decrease size (important for reduce operation)
-            if (session.orderSizes.addToValue((int) TestConstants.orderSeqOf(ev.matchedOrderIdLo), (int) -ev.size) < 0) {
-                throw new IllegalStateException();
-            }
+            session.reduceSize(matchedOrderId, ev.size);
 
             session.lastTradePrice = Math.min(session.maxPrice, Math.max(session.minPrice, ev.price));
 
@@ -687,242 +504,17 @@ public final class TestOrdersGenerator {
             return;
         }
 
-        // decrease size (important for reduce operation)
-        if (session.orderSizes.addToValue(activeOrderId, (int) -ev.size) < 0) {
-            throw new IllegalStateException("Incorrect filled size for order " + activeOrderId);
-        }
+        session.reduceSize(activeOrderId, ev.size);
 
         if (ev.activeOrderCompleted) {
-            session.orderUids.remove(activeOrderId);
+            session.activeOrders.remove(activeOrderId);
         }
     }
 
-
-    private static OrderCommand generateRandomOrder(TestOrdersGeneratorSession session) {
-
-        final Random rand = session.rand;
-
-        // TODO move to lastOrderBookOrdersSize writer method
-        final int lackOfOrdersAsk = session.targetOrderBookOrdersHalf - session.lastOrderBookOrdersSizeAsk;
-        final int lackOfOrdersBid = session.targetOrderBookOrdersHalf - session.lastOrderBookOrdersSizeBid;
-        if (!session.initialOrdersPlaced && lackOfOrdersAsk <= 0 && lackOfOrdersBid <= 0) {
-            session.initialOrdersPlaced = true;
-
-            session.counterPlaceMarket = 0;
-            session.counterPlaceLimit = 0;
-            session.counterCancel = 0;
-            session.counterMove = 0;
-            session.counterReduce = 0;
-        }
-
-        final OrderAction action = (rand.nextInt(4) + session.priceDirection >= 2)
-                ? OrderAction.BID
-                : OrderAction.ASK;
-
-        final int lackOfOrders = (action == OrderAction.ASK) ? lackOfOrdersAsk : lackOfOrdersBid;
-
-        final boolean requireFastFill = session.filledAtSeq == null || lackOfOrders > session.lackOrOrdersFastFillThreshold;
-
-        final boolean growOrders = lackOfOrders > 0;
-
-        //log.debug("{} growOrders={} requireFastFill={} lackOfOrders({})={}", session.seq, growOrders, requireFastFill, action, lackOfOrders);
-
-        if (session.filledAtSeq == null && !growOrders) {
-            session.filledAtSeq = session.seq;
-            //log.debug("Symbol {} filled at {} (targetOb={} trans={})", session.symbol, session.seq, session.targetOrderBookOrdersHalf, session.transactionsNumber);
-        }
-
-        final int q = rand.nextInt(growOrders
-                ? (requireFastFill ? 2 : 10)
-                : 40);
-
-        if (q < 2 || session.orderUids.isEmpty()) {
-
-            if (growOrders) {
-                return generateRandomGtcOrder(session);
-            } else {
-                return generateRandomInstantOrder(session);
-            }
-
-        }
-
-        // TODO improve random picking performance (custom hashset implementation?)
-//        long t = System.nanoTime();
-        int size = Math.min(session.orderUids.size(), 512);
-
-        int randPos = rand.nextInt(size);
-        Iterator<Map.Entry<Integer, Integer>> iterator = session.orderUids.entrySet().iterator();
-
-        Map.Entry<Integer, Integer> rec = iterator.next();
-        for (int i = 0; i < randPos; i++) {
-            rec = iterator.next();
-        }
-//        session.hdrRecorder.recordValue(Math.min(System.nanoTime() - t, Integer.MAX_VALUE));
-        int orderId = rec.getKey();
-
-        int uid = rec.getValue();
-        if (uid == 0) {
-            throw new IllegalStateException();
-        }
-
-        if (q == 2) {
-            session.orderUids.remove(orderId);
-            session.counterCancel++;
-            return OrderCommand.cancel(TestConstants.orderIdOf(orderId), TestConstants.uidOf(uid));
-
-        } else if (q == 3) {
-            session.counterReduce++;
-
-            int prevSize = session.orderSizes.get(orderId);
-            int reduceBy = session.rand.nextInt(prevSize) + 1;
-            return OrderCommand.reduce(TestConstants.orderIdOf(orderId), TestConstants.uidOf(uid), reduceBy);
-
-        } else {
-            int prevPrice = session.orderPrices.get(orderId);
-            if (prevPrice == 0) {
-                throw new IllegalStateException();
-            }
-
-            double priceMove = (session.lastTradePrice - prevPrice) * CENTRAL_MOVE_ALPHA;
-            int priceMoveRounded;
-            if (prevPrice > session.lastTradePrice) {
-                priceMoveRounded = (int) Math.floor(priceMove);
-            } else if (prevPrice < session.lastTradePrice) {
-                priceMoveRounded = (int) Math.ceil(priceMove);
-            } else {
-                priceMoveRounded = rand.nextInt(2) * 2 - 1;
-            }
-
-            final int newPrice = Math.min(prevPrice + priceMoveRounded, (int) session.maxPrice);
-            // todo add min limit
-
-            // log.debug("session.seq={} orderId={} size={} p={}", session.seq, orderId, session.actualOrders.size(), priceMoveRounded);
-
-            session.counterMove++;
-
-            session.orderPrices.put(orderId, newPrice);
-
-            return OrderCommand.update(TestConstants.orderIdOf(orderId), TestConstants.uidOf(uid), newPrice);
-        }
-    }
-
-    private static OrderCommand generateRandomGtcOrder(TestOrdersGeneratorSession session) {
-
-        final Random rand = session.rand;
-
-        final OrderAction action = (rand.nextInt(4) + session.priceDirection >= 2) ? OrderAction.BID : OrderAction.ASK;
-        final int uid = session.uidMapper.apply(rand.nextInt(session.numUsers));
-        final int newOrderId = session.seq;
-
-        final int dev = 1 + (int) (Math.pow(rand.nextDouble(), 2) * session.priceDeviation);
-
-        long p = 0;
-        final int x = 4;
-        for (int i = 0; i < x; i++) {
-            p += rand.nextInt(dev);
-        }
-        p = p / x * 2 - dev;
-        if (p > 0 ^ action == OrderAction.ASK) {
-            p = -p;
-        }
-
-        //log.debug("p={} action={}", p, action);
-        final int price = (int) session.lastTradePrice + (int) p;
-
-        int size = 1 + rand.nextInt(6) * rand.nextInt(6) * rand.nextInt(6);
-
-
-        session.orderPrices.put(newOrderId, price);
-        session.orderSizes.put(newOrderId, size);
-        session.orderUids.put(newOrderId, uid);
-        session.counterPlaceLimit++;
-        session.seq++;
-
-        return OrderCommand.builder()
-                .command(OrderCommandType.PLACE_ORDER)
-                .uid(TestConstants.uidOf(uid))
-                .orderId(TestConstants.orderIdOf(newOrderId))
-                .action(action)
-                .orderType(OrderType.GTC)
-                .size(size)
-                .price(price)
-                .reserveBidPrice(action == OrderAction.BID ? session.maxPrice : 0)// set limit price
-                .build();
-    }
-
-    private static OrderCommand generateRandomInstantOrder(TestOrdersGeneratorSession session) {
-
-        final Random rand = session.rand;
-
-        final OrderAction action = (rand.nextInt(4) + session.priceDirection >= 2) ? OrderAction.BID : OrderAction.ASK;
-
-        final int uid = session.uidMapper.apply(rand.nextInt(session.numUsers));
-
-        final int newOrderId = session.seq;
-
-        final long priceLimit = action == OrderAction.BID ? session.maxPrice : session.minPrice;
-
-        final long size;
-        final OrderType orderType;
-        final long priceOrBudget;
-        final long reserveBidPrice;
-
-        if (session.avalancheIOC) {
-
-            // just match with available liquidity
-
-            orderType = OrderType.IOC;
-            priceOrBudget = priceLimit;
-            reserveBidPrice = action == OrderAction.BID ? session.maxPrice : 0; // set limit price
-            final long availableVolume = action == OrderAction.ASK ? session.lastTotalVolumeAsk : session.lastTotalVolumeBid;
-
-            long bigRand = rand.nextLong();
-            bigRand = bigRand < 0 ? -1 - bigRand : bigRand;
-            size = 1 + bigRand % (availableVolume + 1);
-
-            if (action == OrderAction.ASK) {
-                session.lastTotalVolumeAsk = Math.max(session.lastTotalVolumeAsk - size, 0);
-            } else {
-                session.lastTotalVolumeBid = Math.max(session.lastTotalVolumeAsk - size, 0);
-            }
-//                    log.debug("huge size={} at {}", placeCmd.size, session.seq);
-
-        } else if (rand.nextInt(32) == 0) {
-            // IOC:FOKB = 31:1
-            orderType = OrderType.FOK_BUDGET;
-            size = 1 + rand.nextInt(8) * rand.nextInt(8) * rand.nextInt(8);
-
-            // set budget-expectation
-            priceOrBudget = size * priceLimit;
-            reserveBidPrice = priceOrBudget;
-        } else {
-            orderType = OrderType.IOC;
-            priceOrBudget = priceLimit;
-            reserveBidPrice = action == OrderAction.BID ? session.maxPrice : 0; // set limit price
-            size = 1 + rand.nextInt(6) * rand.nextInt(6) * rand.nextInt(6);
-        }
-
-
-        session.orderSizes.put(newOrderId, (int) size);
-        session.counterPlaceMarket++;
-        session.seq++;
-
-
-        return OrderCommand.builder()
-                .command(OrderCommandType.PLACE_ORDER)
-                .orderType(orderType)
-                .uid(TestConstants.uidOf(uid))
-                .orderId(TestConstants.orderIdOf(newOrderId))
-                .action(action)
-                .size(size)
-                .price(priceOrBudget)
-                .reserveBidPrice(reserveBidPrice)
-                .build();
-    }
 
     public static List<ApiCommand> convertToApiCommand(TestOrdersGenerator.GenResult genResult) {
-        final List<OrderCommand> commands = new ArrayList<>(genResult.commandsFill);
-        commands.addAll(genResult.commandsBenchmark);
+        final List<OrderCommand> commands = new ArrayList<>(genResult.getCommandsFill());
+        commands.addAll(genResult.getCommandsBenchmark());
         return convertToApiCommand(commands, 0, commands.size());
     }
 
@@ -1010,71 +602,25 @@ public final class TestOrdersGenerator {
         log.info("commands per symbol: max:{}; avg:{}; min:{}", cpsMax, cpsAvg, cpsMin);
     }
 
-    private static void printStatistics(final List<OrderCommand> allCommands) {
-        int counterPlaceIOC = 0;
-        int counterPlaceGTC = 0;
-        int counterPlaceFOKB = 0;
-        int counterCancel = 0;
-        int counterMove = 0;
-        int counterReduce = 0;
-        final IntIntHashMap symbolCounters = new IntIntHashMap();
-
-        for (OrderCommand cmd : allCommands) {
-            switch (cmd.command) {
-                case MOVE_ORDER:
-                    counterMove++;
-                    break;
-
-                case CANCEL_ORDER:
-                    counterCancel++;
-                    break;
-
-                case REDUCE_ORDER:
-                    counterReduce++;
-                    break;
-
-                case PLACE_ORDER:
-                    if (cmd.orderType == OrderType.IOC) {
-                        counterPlaceIOC++;
-                    } else if (cmd.orderType == OrderType.GTC) {
-                        counterPlaceGTC++;
-                    } else if (cmd.orderType == OrderType.FOK_BUDGET) {
-                        counterPlaceFOKB++;
-                    }
-                    break;
-            }
-            symbolCounters.addToValue(cmd.symbol, 1);
-        }
-
-        final int commandsListSize = allCommands.size();
-        final IntSummaryStatistics symbolStat = symbolCounters.summaryStatistics();
-
-        final String commandsGtc = String.format("%.2f%%", (float) counterPlaceGTC / (float) commandsListSize * 100.0f);
-        final String commandsIoc = String.format("%.2f%%", (float) counterPlaceIOC / (float) commandsListSize * 100.0f);
-        final String commandsFokb = String.format("%.2f%%", (float) counterPlaceFOKB / (float) commandsListSize * 100.0f);
-        final String commandsCancel = String.format("%.2f%%", (float) counterCancel / (float) commandsListSize * 100.0f);
-        final String commandsMove = String.format("%.2f%%", (float) counterMove / (float) commandsListSize * 100.0f);
-        final String commandsReduce = String.format("%.2f%%", (float) counterReduce / (float) commandsListSize * 100.0f);
-        log.info("GTC:{} IOC:{} FOKB:{} cancel:{} move:{} reduce:{}", commandsGtc, commandsIoc, commandsFokb, commandsCancel, commandsMove, commandsReduce);
-
-        final String cpsMax = String.format("%d (%.2f%%)", symbolStat.getMax(), symbolStat.getMax() * 100.0f / commandsListSize);
-        final String cpsAvg = String.format("%d (%.2f%%)", (int) symbolStat.getAverage(), symbolStat.getAverage() * 100.0f / commandsListSize);
-        final String cpsMin = String.format("%d (%.2f%%)", symbolStat.getMin(), symbolStat.getMin() * 100.0f / commandsListSize);
-        log.info("commands per symbol: max:{}; avg:{}; min:{}", cpsMax, cpsAvg, cpsMin);
-    }
-
     public static class GenResult {
-        final private L2MarketData finalOrderBookSnapshot;
-        final private int finalOrderbookHash;
-        final private List<OrderCommand> commandsFill;
-        final private List<OrderCommand> commandsBenchmark;
+        private final L2MarketData finalOrderBookSnapshot;
+        private final int finalOrderbookHash;
+        private final int size;
+        private final Supplier<CommandLists<OrderCommand>> commands;
 
         public Iterable<OrderCommand> getCommands() {
-            return Iterables.concat(commandsFill, commandsBenchmark);
+            return Iterables.concat(getCommandsFill(), getCommandsBenchmark());
         }
 
         public int size() {
-            return commandsFill.size() + commandsBenchmark.size();
+            return size;
+        }
+
+        private GenResult(IOrderBook book, int size, Supplier<CommandLists<OrderCommand>> commands) {
+            this.finalOrderBookSnapshot = book.getL2MarketDataSnapshot(Integer.MAX_VALUE);
+            this.finalOrderbookHash = book.stateHash();
+            this.size = size;
+            this.commands = Suppliers.memoize(commands);
         }
 
         GenResult(
@@ -1084,8 +630,9 @@ public final class TestOrdersGenerator {
                 List<OrderCommand> commandsBenchmark) {
             this.finalOrderBookSnapshot = finalOrderBookSnapshot;
             this.finalOrderbookHash = finalOrderbookHash;
-            this.commandsFill = commandsFill;
-            this.commandsBenchmark = commandsBenchmark;
+            this.size = commandsFill.size() + commandsBenchmark.size();
+            final var lists = new CommandLists<>(commandsFill, commandsBenchmark);
+            this.commands = () -> lists;
         }
 
         public static TestOrdersGenerator.GenResult.GenResultBuilder builder() {
@@ -1101,11 +648,11 @@ public final class TestOrdersGenerator {
         }
 
         public List<OrderCommand> getCommandsFill() {
-            return this.commandsFill;
+            return commands.get().fill;
         }
 
         public List<OrderCommand> getCommandsBenchmark() {
-            return this.commandsBenchmark;
+            return commands.get().benchmark;
         }
 
         public static class GenResultBuilder {

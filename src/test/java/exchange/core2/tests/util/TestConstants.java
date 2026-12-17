@@ -34,13 +34,6 @@ public final class TestConstants {
     public static final UUID UID_3 = uidOf(1440003);
     public static final UUID UID_4 = uidOf(1440004);
 
-    /**
-     * UUID of test user number {@code n}: a random-looking version 4 UUID, the same in every run. Generated users,
-     * the fixed users above and expected values in the tests all take their UUIDs from here.
-     *
-     * @param n user number
-     * @return UUID of the user
-     */
     public static long uidHiOf(final long n) {
         final long hi = mix64(n * 0x9E3779B97F4A7C15L + 0x632BE59BD9B4E019L);
         return (hi & ~0xF000L) | 0x4000L;
@@ -51,6 +44,13 @@ public final class TestConstants {
         return (lo & 0x3FFF_FFFF_FFFF_FFFFL) | 0x8000_0000_0000_0000L;
     }
 
+    /**
+     * UUID of test user number {@code n}: a random-looking version 4 UUID, the same in every run. Generated users,
+     * the fixed users above and expected values in the tests all take their UUIDs from here.
+     *
+     * @param n user number
+     * @return UUID of the user
+     */
     public static UUID uidOf(final long n) {
         return new UUID(uidHiOf(n), uidLoOf(n));
     }

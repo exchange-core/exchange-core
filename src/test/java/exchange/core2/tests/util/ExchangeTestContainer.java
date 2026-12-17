@@ -138,6 +138,7 @@ public final class ExchangeTestContainer implements AutoCloseable {
         final CompletableFuture<List<CoreSymbolSpecification>> coreSymbolSpecifications;
         final CompletableFuture<List<BitSet>> usersAccounts;
         final CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> compactUsersAccounts;
+        private CompletableFuture<List<BitSet>> expandedUsersAccounts;
         final CompletableFuture<TestOrdersGenerator.MultiSymbolGenResult> genResult;
 
         TestDataFutures(
@@ -166,13 +167,14 @@ public final class ExchangeTestContainer implements AutoCloseable {
             return this.coreSymbolSpecifications;
         }
 
-        public CompletableFuture<List<BitSet>> getUsersAccounts() {
-            if (this.usersAccounts != null) {
+        public synchronized CompletableFuture<List<BitSet>> getUsersAccounts() {
+            if (this.usersAccounts != null || this.compactUsersAccounts == null) {
                 return this.usersAccounts;
             }
-            return this.compactUsersAccounts != null
-                    ? this.compactUsersAccounts.thenApply(UserCurrencyAccountsGenerator.CompactUserAccounts::toBitSetList)
-                    : null;
+            if (expandedUsersAccounts == null) {
+                expandedUsersAccounts = compactUsersAccounts.thenApply(UserCurrencyAccountsGenerator.CompactUserAccounts::toBitSetList);
+            }
+            return expandedUsersAccounts;
         }
 
         public CompletableFuture<UserCurrencyAccountsGenerator.CompactUserAccounts> getCompactUsersAccounts() {
@@ -581,13 +583,13 @@ public final class ExchangeTestContainer implements AutoCloseable {
         // create accounts and deposit initial funds
         if (testDataFutures.compactUsersAccounts != null) {
             final UserCurrencyAccountsGenerator.CompactUserAccounts userAccounts = testDataFutures.compactUsersAccounts.join();
-            log.info("Loading {} users having {} accounts...", userAccounts.size(), userAccounts.totalAccounts());
+            log.info("Loading {} users having {} accounts...", userAccounts.numUsers(), userAccounts.totalAccounts());
             try (ExecutionTime ignore = new ExecutionTime(t -> log.debug("Loaded all users in {}", t))) {
                 userAccountsInit(userAccounts);
             }
         } else {
             final List<BitSet> userAccounts = testDataFutures.usersAccounts.join();
-            log.info("Loading {} users having {} accounts...", userAccounts.size(), userAccounts.stream().mapToInt(BitSet::cardinality).sum());
+            log.info("Loading {} users having {} accounts...", userAccounts.size() - 1, userAccounts.stream().mapToInt(BitSet::cardinality).sum());
             try (ExecutionTime ignore = new ExecutionTime(t -> log.debug("Loaded all users in {}", t))) {
                 userAccountsInit(userAccounts);
             }
@@ -627,13 +629,12 @@ public final class ExchangeTestContainer implements AutoCloseable {
      * @return result from test lambda
      */
     public <V> V executeTestingThread(final Callable<V> test) {
-        try {
-            final ExecutorService executor = Executors.newSingleThreadExecutor(threadFactory);
-            final V result = executor.submit(test).get();
-            executor.shutdown();
-            executor.awaitTermination(3000, TimeUnit.SECONDS);
-            return result;
-        } catch (ExecutionException | InterruptedException ex) {
+        try (ExecutorService executor = Executors.newSingleThreadExecutor(threadFactory)) {
+            return executor.submit(test).get();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(ex);
+        } catch (ExecutionException ex) {
             throw new RuntimeException(ex);
         }
     }

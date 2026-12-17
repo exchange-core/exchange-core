@@ -41,6 +41,9 @@ public class RandomCollectionsMerger {
         final JDKRandomGenerator jdkRandomGenerator = new JDKRandomGenerator(Long.hashCode(seed));
 
         final ArrayList<T> mergedResult = new ArrayList<>(totalSize);
+        if (totalSize == 0) {
+            return mergedResult;
+        }
 
         // create initial weight pairs
         List<Pair<Spliterator<T>, Double>> weightPairs = chunks.stream()

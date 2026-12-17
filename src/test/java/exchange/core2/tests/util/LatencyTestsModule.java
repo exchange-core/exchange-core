@@ -28,9 +28,7 @@ import exchange.core2.core.common.config.InitialStateConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import org.HdrHistogram.Histogram;
-import org.HdrHistogram.SingleWriterRecorder;
 import org.agrona.collections.MutableInteger;
-import org.agrona.collections.MutableLong;
 import org.eclipse.collections.impl.map.mutable.primitive.LongLongHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +44,6 @@ import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
@@ -87,48 +84,40 @@ public class LatencyTestsModule {
         try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceCfg, initialStateCfg, serializationCfg)) {
 
             final ExchangeApi api = container.getApi();
-            final SingleWriterRecorder hdrRecorder = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-            final Histogram reusableHistogram = new Histogram(Integer.MAX_VALUE, 2);
-            final long[][] plannedNsHolder = new long[1][];
-            final boolean[] verifiedOnce = new boolean[1];
+            final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
+            final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
+            final long[] plannedNs = new long[benchmarkCommands.size()];
+            final Histogram histogram = new Histogram(Integer.MAX_VALUE, 2);
 
-            // TODO validate each command's result code.
-
-            final BiFunction<Integer, Boolean, Boolean> testIteration = (tps, warmup) -> {
+            final IntFunction<Boolean> testIteration = tps -> {
                 try {
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
-                    final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
-
-                    final CountDownLatch latchBenchmark = new CountDownLatch(genResult.getBenchmarkCommandsSize());
-
-                    // The exchange assigns cmd.timestamp, so the planned send times are kept here, by command index:
-                    // results arrive in the order of submission.
-                    final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
-                    long[] plannedNs = plannedNsHolder[0];
-                    if (plannedNs == null || plannedNs.length != benchmarkCommands.size()) {
-                        plannedNs = new long[benchmarkCommands.size()];
-                        plannedNsHolder[0] = plannedNs;
-                    }
-                    final long[] plannedNsRef = plannedNs;
+                    // Only the results thread writes to the histogram, and await() hands it back to this thread.
+                    histogram.reset();
+                    final CountDownLatch latchBenchmark = new CountDownLatch(plannedNs.length);
                     final MutableInteger received = new MutableInteger(0);
+                    final MutableInteger failedOrders = new MutableInteger(0);
 
                     container.setConsumer((cmd, seq) -> {
-                        final long latency = System.nanoTime() - plannedNsRef[received.value++];
-                        hdrRecorder.recordValue(Math.min(latency, Integer.MAX_VALUE));
+                        final long latency = System.nanoTime() - plannedNs[received.value++];
+                        histogram.recordValue(Math.min(latency, Integer.MAX_VALUE));
+                        if (cmd.resultCode != CommandResultCode.SUCCESS) {
+                            failedOrders.value++;
+                        }
                         latchBenchmark.countDown();
                     });
 
                     final int nanosPerCmd = 1_000_000_000 / tps;
-                    final long startTimeMs = System.currentTimeMillis();
+                    final long startTimeNs = System.nanoTime();
 
                     long plannedTimestamp = System.nanoTime();
 
-                    for (int i = 0; i < plannedNsRef.length; i++) {
+                    for (int i = 0; i < plannedNs.length; i++) {
                         while (System.nanoTime() < plannedTimestamp) {
                             // spin until its time to send next command
                         }
-                        plannedNsRef[i] = plannedTimestamp;
+                        plannedNs[i] = plannedTimestamp;
                         api.submitCommand(benchmarkCommands.get(i));
                         plannedTimestamp += nanosPerCmd;
                     }
@@ -137,27 +126,27 @@ public class LatencyTestsModule {
                     container.setConsumer((cmd, seq) -> {
                     });
 
-                    final long processingTimeMs = System.currentTimeMillis() - startTimeMs;
-                    final float perfMt = (float) genResult.getBenchmarkCommandsSize() / (float) processingTimeMs / 1000.0f;
+                    final long processingTimeNs = System.nanoTime() - startTimeNs;
+                    assertEquals(0, failedOrders.value, "Benchmark commands returned non-SUCCESS result codes");
+                    final float perfMt = plannedNs.length * 1000.0f / processingTimeNs;
                     String tag = String.format("%.3f MT/s", perfMt);
-                    hdrRecorder.getIntervalHistogramInto(reusableHistogram);
-                    log.info("{} {}", tag, LatencyTools.createLatencyReportFast(reusableHistogram));
+                    log.info("{} {}", tag, LatencyTools.createLatencyReportFast(histogram));
 
-                    // Check the final L2 order book for each symbol (skip redundant checks during warm-up).
-                    if (!warmup && (VERIFY_EVERY_ITERATION || !verifiedOnce[0])) {
-                        verifiedOnce[0] = true;
+                    // With reduced verification, still check the first rate and the saturation point.
+                    final boolean belowLimit = histogram.getValueAtPercentile(50.0) < 10_000_000;
+                    if (VERIFY_EVERY_ITERATION || tps == targetTps || !belowLimit) {
                         testDataFutures.coreSymbolSpecifications.join().forEach(
                                 symbol -> assertEquals(
-                                        testDataFutures.getGenResult().join().getGenResults().get(symbol.symbolId).getFinalOrderBookSnapshot(),
+                                        genResult.getGenResults().get(symbol.symbolId).getFinalOrderBookSnapshot(),
                                         container.requestCurrentOrderBook(symbol.symbolId)));
                     }
 
                     // TODO compare events, balances, positions
 
                     if (WRITE_HDR_HISTOGRAMS) {
-                        final PrintStream printStream = new PrintStream(new File(System.currentTimeMillis() + "-" + perfMt + ".perc"));
-                        //log.info("HDR 50%:{}", hdr.getValueAtPercentile(50));
-                        reusableHistogram.outputPercentileDistribution(printStream, 1000.0);
+                        try (PrintStream out = new PrintStream(new File(System.currentTimeMillis() + "-" + perfMt + ".perc"))) {
+                            histogram.outputPercentileDistribution(out, 1000.0);
+                        }
                     }
 
                     container.resetExchangeCore();
@@ -168,7 +157,7 @@ public class LatencyTestsModule {
                     }
 
                     // End the measured sweep when median latency reaches 10 ms.
-                    return warmup || reusableHistogram.getValueAtPercentile(50.0) < 10_000_000;
+                    return belowLimit;
 
                 } catch (InterruptedException | FileNotFoundException ex) {
                     throw new IllegalStateException(ex);
@@ -178,12 +167,12 @@ public class LatencyTestsModule {
             container.executeTestingThread(() -> {
                 log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
-                        .forEach(i -> testIteration.apply(warmupTps, true));
+                        .forEach(i -> testIteration.apply(warmupTps));
                 log.debug("Warmup done, starting tests");
 
                 return IntStream.range(0, 10000)
                         .map(i -> targetTps + targetTpsStep * i)
-                        .mapToObj(tps -> testIteration.apply(tps, false))
+                        .mapToObj(testIteration::apply)
                         .allMatch(x -> x);
             });
         }
@@ -195,23 +184,25 @@ public class LatencyTestsModule {
 
         final ExchangeTestContainer.TestDataFutures testDataFutures = ExchangeTestContainer.prepareTestDataAsync(testDataParameters, 1);
 
-        final int[][] minLatenciesHolder = new int[1][];
-        final int[][] latenciesHolder = new int[1][];
-        final int[][] matcherEventsHolder = new int[1][];
-        final long[][] submittedNsHolder = new long[1][];
-
-        final Map<Class<? extends ApiCommand>, SingleWriterRecorder> commandsClassLatencies = new HashMap<>();
-        final SingleWriterRecorder placeIocLatencies = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-        final SingleWriterRecorder placeGtcLatencies = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-        final SingleWriterRecorder moveOrderEvts0 = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-        final SingleWriterRecorder moveOrderEvts1 = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-        final SingleWriterRecorder moveOrderEvts2 = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-        final SingleWriterRecorder minLatenciesHdr = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-        final Histogram reusableHistogram = new Histogram(Integer.MAX_VALUE, 2);
+        final Map<Class<? extends ApiCommand>, Histogram> commandsClassLatencies = new HashMap<>();
+        final Histogram placeIocLatencies = new Histogram(Integer.MAX_VALUE, 2);
+        final Histogram placeGtcLatencies = new Histogram(Integer.MAX_VALUE, 2);
+        final Histogram moveOrderEvts0 = new Histogram(Integer.MAX_VALUE, 2);
+        final Histogram moveOrderEvts1 = new Histogram(Integer.MAX_VALUE, 2);
+        final Histogram moveOrderEvts2 = new Histogram(Integer.MAX_VALUE, 2);
+        final Histogram minLatenciesHdr = new Histogram(Integer.MAX_VALUE, 2);
         final int slowestLimit = 100;
         final PriorityQueue<SlowCommandRecord> slowestHeap = new PriorityQueue<>(slowestLimit + 1, COMPARATOR_LATENCY_ASC);
 
         try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceConfiguration, initialStateConfiguration, SerializationConfiguration.DEFAULT)) {
+
+            final List<ApiCommand> apiCommandsBenchmark = testDataFutures.genResult.join().getApiCommandsBenchmark().join();
+            final int cmdCount = apiCommandsBenchmark.size();
+            final int[] minLatencies = new int[cmdCount];
+            Arrays.fill(minLatencies, Integer.MAX_VALUE);
+            final int[] latencies = new int[cmdCount];
+            final int[] matcherEvents = new int[cmdCount];
+            final long[] submittedNs = new long[cmdCount];
 
             final Function<Integer, Boolean> testIteration = (step) -> {
 
@@ -220,47 +211,24 @@ public class LatencyTestsModule {
 
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
-                    final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
-
-                    final List<ApiCommand> apiCommandsBenchmark = genResult.getApiCommandsBenchmark().join();
-                    final int cmdCount = apiCommandsBenchmark.size();
-                    if (minLatenciesHolder[0] == null || minLatenciesHolder[0].length != cmdCount) {
-                        minLatenciesHolder[0] = new int[cmdCount];
-                        Arrays.fill(minLatenciesHolder[0], Integer.MAX_VALUE);
-                        latenciesHolder[0] = new int[cmdCount];
-                        matcherEventsHolder[0] = new int[cmdCount];
-                        submittedNsHolder[0] = new long[cmdCount];
-                    } else {
-                        Arrays.fill(matcherEventsHolder[0], 0);
-                    }
-                    final int[] minLatencies = minLatenciesHolder[0];
-                    final int[] latencies = latenciesHolder[0];
-                    final int[] matcherEvents = matcherEventsHolder[0];
-                    // send times by command index; the exchange assigns cmd.timestamp
-                    final long[] submittedNs = submittedNsHolder[0];
-                    MutableInteger counter = new MutableInteger(0);
-
+                    final MutableInteger counter = new MutableInteger(0);
+                    final MutableInteger failedOrders = new MutableInteger(0);
                     final AtomicLong orderProgressCounter = new AtomicLong(0);
                     container.setConsumer((cmd, seq) -> {
-
-                        int i = counter.value++;
-                        orderProgressCounter.lazySet(i + 1);
-
+                        final int i = counter.value++;
                         final long latency = System.nanoTime() - submittedNs[i];
-                        long lat = Math.min(latency, Integer.MAX_VALUE);
+                        latencies[i] = (int) Math.min(latency, Integer.MAX_VALUE);
 
-                        latencies[i] = (int) lat;
-
-
-                        MatcherTradeEvent matcherEvent = cmd.matcherEvent;
-                        while (matcherEvent != null) {
-                            matcherEvent = matcherEvent.nextEvent;
-                            matcherEvents[i]++;
+                        int count = 0;
+                        for (MatcherTradeEvent event = cmd.matcherEvent; event != null; event = event.nextEvent) {
+                            count++;
                         }
-
+                        matcherEvents[i] = count;
                         if (cmd.resultCode != CommandResultCode.SUCCESS) {
-                            throw new IllegalStateException();
+                            failedOrders.value++;
                         }
+                        // The sender can read the arrays as soon as it sees this index.
+                        orderProgressCounter.lazySet(i + 1);
                     });
 
                     for (int i = 0; i < submittedNs.length; i++) {
@@ -274,6 +242,7 @@ public class LatencyTestsModule {
                     container.setConsumer((cmd, seq) -> {
                     });
 
+                    assertEquals(0, failedOrders.value, "Benchmark commands returned non-SUCCESS result codes");
                     slowestHeap.clear();
 
                     for (int i = 0; i < cmdCount; i++) {
@@ -285,12 +254,8 @@ public class LatencyTestsModule {
                         final int matcherEventsNum = matcherEvents[i];
                         final ApiCommand apiCommand = apiCommandsBenchmark.get(i);
                         final Class<? extends ApiCommand> aClass = apiCommand.getClass();
-                        SingleWriterRecorder hdrSvr = commandsClassLatencies.get(aClass);
-                        if (hdrSvr == null) {
-                            hdrSvr = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
-                            commandsClassLatencies.put(aClass, hdrSvr);
-                        }
-                        hdrSvr.recordValue(minLatency);
+                        commandsClassLatencies.computeIfAbsent(aClass, _ -> new Histogram(Integer.MAX_VALUE, 2))
+                                .recordValue(minLatency);
 
                         if (slowestHeap.size() < slowestLimit) {
                             slowestHeap.add(new SlowCommandRecord(minLatency, i, apiCommand, matcherEventsNum));
@@ -321,22 +286,13 @@ public class LatencyTestsModule {
 
                     }
                     log.info("command independent latencies:");
-                    minLatenciesHdr.getIntervalHistogramInto(reusableHistogram);
-                    log.info("  Theoretical {}", LatencyTools.createLatencyReportFast(reusableHistogram));
-                    commandsClassLatencies.forEach((cls, hdr) -> {
-                        hdr.getIntervalHistogramInto(reusableHistogram);
-                        log.info("  {} {}", cls.getSimpleName(), LatencyTools.createLatencyReportFast(reusableHistogram));
-                    });
-                    placeGtcLatencies.getIntervalHistogramInto(reusableHistogram);
-                    log.info("  Place GTC   {}", LatencyTools.createLatencyReportFast(reusableHistogram));
-                    placeIocLatencies.getIntervalHistogramInto(reusableHistogram);
-                    log.info("  Place IOC   {}", LatencyTools.createLatencyReportFast(reusableHistogram));
-                    moveOrderEvts0.getIntervalHistogramInto(reusableHistogram);
-                    log.info("  Move 0  evt {}", LatencyTools.createLatencyReportFast(reusableHistogram));
-                    moveOrderEvts1.getIntervalHistogramInto(reusableHistogram);
-                    log.info("  Move 1  evt {}", LatencyTools.createLatencyReportFast(reusableHistogram));
-                    moveOrderEvts2.getIntervalHistogramInto(reusableHistogram);
-                    log.info("  Move 2+ evt {}", LatencyTools.createLatencyReportFast(reusableHistogram));
+                    reportAndReset("Theoretical", minLatenciesHdr);
+                    commandsClassLatencies.forEach((cls, hdr) -> reportAndReset(cls.getSimpleName(), hdr));
+                    reportAndReset("Place GTC", placeGtcLatencies);
+                    reportAndReset("Place IOC", placeIocLatencies);
+                    reportAndReset("Move 0  evt", moveOrderEvts0);
+                    reportAndReset("Move 1  evt", moveOrderEvts1);
+                    reportAndReset("Move 2+ evt", moveOrderEvts2);
 
                     final List<SlowCommandRecord> slowCommands = new ArrayList<>(slowestHeap);
                     slowCommands.sort(COMPARATOR_LATENCY_DESC);
@@ -366,6 +322,11 @@ public class LatencyTestsModule {
         }
     }
 
+    private static void reportAndReset(String label, Histogram histogram) {
+        log.info("  {} {}", label, LatencyTools.createLatencyReportFast(histogram));
+        histogram.reset();
+    }
+
     private static class SlowCommandRecord {
         int minLatency;
         int seqNumber;
@@ -384,6 +345,25 @@ public class LatencyTestsModule {
     private static final Comparator<SlowCommandRecord> COMPARATOR_LATENCY_DESC = COMPARATOR_LATENCY_ASC.reversed();
 
 
+    static final class HiccupRecorder {
+        final LongLongHashMap delays = new LongLongHashMap(10000);
+        private final long thresholdNs;
+        private long lastRecoveryNs;
+
+        HiccupRecorder(long thresholdNs) {
+            this.thresholdNs = thresholdNs;
+        }
+
+        void record(long plannedNs, long completedNs) {
+            // Commands scheduled during the same stall belong to its first delayed command.
+            final long delay = completedNs - plannedNs;
+            if (delay > thresholdNs && (delays.isEmpty() || plannedNs >= lastRecoveryNs)) {
+                delays.put(plannedNs, delay);
+                lastRecoveryNs = completedNs;
+            }
+        }
+    }
+
     public static void hiccupTestImpl(final PerformanceConfiguration performanceConfiguration,
                                       final TestDataParameters testDataParameters,
                                       final InitialStateConfiguration initialStateConfiguration,
@@ -399,43 +379,20 @@ public class LatencyTestsModule {
         try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceConfiguration, initialStateConfiguration, SerializationConfiguration.DEFAULT)) {
 
             final ExchangeApi api = container.getApi();
-            final long[][] plannedNsHolder = new long[1][];
+            final List<ApiCommand> benchmarkCommands = testDataFutures.genResult.join().getApiCommandsBenchmark().join();
+            final long[] plannedNs = new long[benchmarkCommands.size()];
+            final HiccupRecorder hiccups = new HiccupRecorder(hiccupThresholdNs);
 
             final IntFunction<TreeMap<ZonedDateTime, Long>> testIteration = tps -> {
                 try {
                     container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
-                    final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
-
-                    final LongLongHashMap hiccupTimestampsNs = new LongLongHashMap(10000);
-                    final CountDownLatch latchBenchmark = new CountDownLatch(genResult.getBenchmarkCommandsSize());
-
-                    final MutableLong nextHiccupAcceptTimestampNs = new MutableLong(0);
-
-                    // planned send times by command index; the exchange assigns cmd.timestamp
-                    final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
-                    long[] plannedNs = plannedNsHolder[0];
-                    if (plannedNs == null || plannedNs.length != benchmarkCommands.size()) {
-                        plannedNs = new long[benchmarkCommands.size()];
-                        plannedNsHolder[0] = plannedNs;
-                    }
-                    final long[] plannedNsRef = plannedNs;
+                    hiccups.delays.clear();
+                    final CountDownLatch latchBenchmark = new CountDownLatch(plannedNs.length);
                     final MutableInteger received = new MutableInteger(0);
-
                     container.setConsumer((cmd, seq) -> {
-                        final long sentNs = plannedNsRef[received.value++];
+                        hiccups.record(plannedNs[received.value++], System.nanoTime());
                         latchBenchmark.countDown();
-                        long now = System.nanoTime();
-                        // skip other messages in delayed group
-                        if (now < nextHiccupAcceptTimestampNs.value) {
-                            return;
-                        }
-                        long diffNs = now - sentNs;
-                        // register hiccup timestamps
-                        if (diffNs > hiccupThresholdNs) {
-                            hiccupTimestampsNs.put(sentNs, diffNs);
-                            nextHiccupAcceptTimestampNs.value = sentNs + diffNs;
-                        }
                     });
 
                     final long startTimeNs = System.nanoTime();
@@ -444,11 +401,11 @@ public class LatencyTestsModule {
 
                     long plannedTimestamp = System.nanoTime();
 
-                    for (int i = 0; i < plannedNsRef.length; i++) {
+                    for (int i = 0; i < plannedNs.length; i++) {
                         // spin until its time to send next command
                         while (System.nanoTime() < plannedTimestamp) ;
 
-                        plannedNsRef[i] = plannedTimestamp;
+                        plannedNs[i] = plannedTimestamp;
                         api.submitCommand(benchmarkCommands.get(i));
                         plannedTimestamp += nanosPerCmd;
                     }
@@ -462,7 +419,7 @@ public class LatencyTestsModule {
                     // convert nanosecond timestamp into Instant
                     // not very precise, but for 1ms resolution is ok (0,05% accuracy is required)...
                     // delay (nanoseconds) merging as max value
-                    hiccupTimestampsNs.forEachKeyValue(
+                    hiccups.delays.forEachKeyValue(
                             (eventTimestampNs, delay) -> sorted.merge(
                                     ZonedDateTime.ofInstant(Instant.ofEpochMilli(startTimeMs + (eventTimestampNs - startTimeNs) / 1_000_000), ZoneId.systemDefault()),
                                     delay,
@@ -484,7 +441,7 @@ public class LatencyTestsModule {
 
             container.executeTestingThread(() -> {
 
-                log.debug("Warming up {} cycles...", 3_000_000);
+                log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
                         .mapToObj(i -> testIteration.apply(targetTps))
                         .forEach(res -> log.debug("warming up ({} hiccups)", res.size()));

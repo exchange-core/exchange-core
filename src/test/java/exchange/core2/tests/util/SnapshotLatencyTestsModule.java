@@ -201,7 +201,7 @@ public final class SnapshotLatencyTestsModule {
 
                 container.executeTestingThread(() -> {
                     long previousJournalSnapshotId = 0L;
-                    final long[][] plannedNsHolder = new long[1][];
+                    final long[] plannedNs = new long[testDataFutures.genResult.join().getApiCommandsBenchmark().join().size()];
                     for (int iter = 0; iter < totalIterations; iter++) {
                         final boolean warmup = iter < warmupCycles;
                         final int displayIndex = warmup ? iter + 1 : (iter - warmupCycles) + 1;
@@ -220,7 +220,7 @@ public final class SnapshotLatencyTestsModule {
                                 displayIndex,
                                 warmup,
                                 iter == 0,
-                                plannedNsHolder);
+                                plannedNs);
 
                         if (enableJournaling) {
                             // Journal files for previousJournalSnapshotId were closed when PERSIST_STATE_RISK rotated to snapshotId.
@@ -261,7 +261,7 @@ public final class SnapshotLatencyTestsModule {
             final int displayIndex,
             final boolean warmup,
             final boolean logLoad,
-            final long[][] plannedNsHolder) {
+            final long[] plannedNs) {
 
         try {
             if (logLoad) {
@@ -281,12 +281,6 @@ public final class SnapshotLatencyTestsModule {
             final int totalCommands = benchmarkCommands.size();
             final int snapshotTriggerIdx = Math.max(1, Math.min(totalCommands - 1, (int) (totalCommands * snapshotTriggerFraction)));
 
-            long[] plannedNs = plannedNsHolder[0];
-            if (plannedNs == null || plannedNs.length != totalCommands) {
-                plannedNs = new long[totalCommands];
-                plannedNsHolder[0] = plannedNs;
-            }
-            final long[] plannedNsRef = plannedNs;
             final CountDownLatch latchBenchmark = new CountDownLatch(totalCommands);
 
             final Histogram preHist = new Histogram(HIGHEST_TRACKABLE_NS, HISTOGRAM_SIG_DIGITS);
@@ -330,7 +324,7 @@ public final class SnapshotLatencyTestsModule {
                     failedOrders.value++;
                 }
 
-                final long sentNs = plannedNsRef[idx];
+                final long sentNs = plannedNs[idx];
                 long latencyNs = nowNs - sentNs;
                 if (latencyNs < 0L) {
                     latencyNs = 0L;
@@ -392,7 +386,7 @@ public final class SnapshotLatencyTestsModule {
                     snapshotPublishNs = System.nanoTime() - submitNs;
                 }
 
-                plannedNsRef[i] = plannedTimestamp;
+                plannedNs[i] = plannedTimestamp;
                 api.submitCommand(benchmarkCommands.get(i));
             }
 

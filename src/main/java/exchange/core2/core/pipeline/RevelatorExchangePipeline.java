@@ -375,19 +375,29 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
     @Override
     public long publish(final ObjLongConsumer<OrderCommand> translator) {
+        return publishSingle(translator, null, null);
+    }
+
+    @Override
+    public <T> long publish(final BiConsumer<OrderCommand, T> translator, final T arg) {
+        return publishSingle(null, translator, arg);
+    }
+
+    private <T> long publishSingle(final ObjLongConsumer<OrderCommand> sequenced,
+                                   final BiConsumer<OrderCommand, T> translator, final T arg) {
         publishLock.lock();
         try {
             ensureAccepting();
             final long seq = nextCommandSeq;
             if (publishLock.getHoldCount() > 1) {
-                stageNested(1, (cmd, s, i) -> translator.accept(cmd, s), null);
+                stageNested(1, (cmd, s, _) -> translate(cmd, s, sequenced, translator, arg), null);
                 return seq;
             }
             nextCommandSeq = seq + 1L;
             boolean writing = false;
             try {
-                OrderCommandFrame.resetCommand(stagingCmd);
-                translator.accept(stagingCmd, seq);
+                stagingCmd.resetForReuse();
+                translate(stagingCmd, seq, sequenced, translator, arg);
                 writing = true;
                 revelator.publish(appendFrame(stagingCmd, commandGrouper.nowNs(), commandClock.read()));
                 if (deferredCommands != null) {
@@ -403,33 +413,13 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
     }
 
-    @Override
-    public <T> long publish(final BiConsumer<OrderCommand, T> translator, final T arg) {
-        publishLock.lock();
-        try {
-            ensureAccepting();
-            final long seq = nextCommandSeq;
-            if (publishLock.getHoldCount() > 1) {
-                stageNested(1, (cmd, s, i) -> translator.accept(cmd, arg), null);
-                return seq;
-            }
-            nextCommandSeq = seq + 1L;
-            boolean writing = false;
-            try {
-                OrderCommandFrame.resetCommand(stagingCmd);
-                translator.accept(stagingCmd, arg);
-                writing = true;
-                revelator.publish(appendFrame(stagingCmd, commandGrouper.nowNs(), commandClock.read()));
-                if (deferredCommands != null) {
-                    publishDeferred();
-                }
-            } catch (final Throwable ex) {
-                cancelPublication(seq, seq + 1, writing, ex);
-                throw ex;
-            }
-            return seq;
-        } finally {
-            publishLock.unlock();
+    private static <T> void translate(final OrderCommand cmd, final long seq,
+                                      final ObjLongConsumer<OrderCommand> sequenced,
+                                      final BiConsumer<OrderCommand, T> translator, final T arg) {
+        if (sequenced != null) {
+            sequenced.accept(cmd, seq);
+        } else {
+            translator.accept(cmd, arg);
         }
     }
 
@@ -460,7 +450,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 long lastEnd = -1L;
                 for (int i = 0; i < count; i++) {
                     final long seq = lowSeq + i;
-                    OrderCommandFrame.resetCommand(stagingCmd);
+                    stagingCmd.resetForReuse();
                     translator.translate(stagingCmd, seq, i);
                     writing = true;
                     lastEnd = appendFrame(stagingCmd, nowNs, clockNs);
@@ -502,7 +492,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         try {
             for (int i = 0; i < count; i++) {
                 final OrderCommand cmd = new OrderCommand();
-                OrderCommandFrame.resetCommand(cmd);
+                cmd.resetForReuse();
                 deferredCommands.add(cmd);
             }
             if (beforePublish != null) {
@@ -723,7 +713,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
         @Override
         public void onShutdown() {
-            OrderCommandFrame.resetCommand(cmd);
+            cmd.resetForReuse();
             cmd.command = OrderCommandType.SHUTDOWN_SIGNAL;
             write(nextOrdinal, true);
         }

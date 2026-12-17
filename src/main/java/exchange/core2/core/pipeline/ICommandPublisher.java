@@ -47,7 +47,8 @@ public interface ICommandPublisher {
 
     /**
      * Publishes a single command translated by a stateless {@code translator} and {@code arg}, avoiding capturing
-     * lambda allocations on the hot path.
+     * lambda allocations on the hot path. Translation is synchronous. The caller may reuse {@code arg}
+     * immediately after this method returns.
      *
      * @param translator populates the command from {@code arg}
      * @param arg        command payload passed to {@code translator}

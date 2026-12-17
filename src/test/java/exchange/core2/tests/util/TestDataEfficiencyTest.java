@@ -35,17 +35,63 @@ import exchange.core2.core.common.config.SerializationConfiguration;
 import org.junit.jupiter.api.Test;
 
 import java.lang.management.ManagementFactory;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class TestDataEfficiencyTest {
+
+    @Test
+    void hiccupsGroupCommandsScheduledDuringTheSameStall() {
+        final var hiccups = new LatencyTestsModule.HiccupRecorder(100);
+        hiccups.record(100, 200);
+        hiccups.record(200, 500);
+        hiccups.record(300, 510);
+        hiccups.record(500, 900);
+        assertEquals(2, hiccups.delays.size());
+        assertEquals(300, hiccups.delays.get(200));
+        assertEquals(400, hiccups.delays.get(500));
+    }
+
+    @Test
+    void compactAccountsUseAll64BitsAndRejectLargerSets() {
+        final var codes = IntStream.rangeClosed(1, 64).boxed().toList();
+        final var compact = UserCurrencyAccountsGenerator.generateUsersCompact(2_000, codes);
+        assertEquals(UserCurrencyAccountsGenerator.generateUsers(2_000, codes), compact.toBitSetList());
+        assertTrue(Arrays.stream(compact.getUserMasks()).anyMatch(mask -> mask < 0));
+        assertThrows(IllegalArgumentException.class, () -> UserCurrencyAccountsGenerator.generateUsersCompact(
+                100, IntStream.rangeClosed(1, 65).boxed().toList()));
+    }
+
+    @Test
+    void emptyAccountsHaveOnlyTheReservedUser() {
+        final var compact = UserCurrencyAccountsGenerator.generateUsersCompact(0, List.of(1, 2));
+        assertEquals(0, compact.numUsers());
+        assertEquals(List.of(new BitSet()), compact.toBitSetList());
+        assertEquals(compact.toBitSetList(), UserCurrencyAccountsGenerator.generateUsers(0, List.of(1, 2)));
+        assertThrows(IllegalArgumentException.class, () -> UserCurrencyAccountsGenerator.generateUsersCompact(-1, List.of(1)));
+    }
+
+    @Test
+    void emptyPrefillAndLegacyAccountAccessWorkAcrossSymbols() {
+        final var data = ExchangeTestContainer.prepareTestDataAsync(TestDataParameters.singlePairMarginBuilder()
+                .numSymbols(3).totalTransactionsNumber(100).targetOrderBookOrdersTotal(0).build(), 1);
+        final var result = data.getGenResult().join();
+        assertEquals(List.of(), result.getApiCommandsFill().join());
+        assertEquals(100, result.getApiCommandsBenchmark().join().size());
+        assertSame(data.getUsersAccounts(), data.getUsersAccounts());
+    }
 
     @Test
     void compactUserAccountsMatchesBitSetGenerationExactly() {
@@ -138,6 +184,10 @@ class TestDataEfficiencyTest {
             final TestOrdersGenerator.GenResult act = actual.getGenResults().get(spec.symbolId);
             assertEquals(exp.getFinalOrderbookHash(), act.getFinalOrderbookHash());
             assertEquals(exp.getFinalOrderBookSnapshot(), act.getFinalOrderBookSnapshot());
+            assertEquals(exp.size(), act.size());
+            assertEquals(exp.getCommandsFill().size(), act.getCommandsFill().size());
+            assertEquals(TestOrdersGenerator.convertToApiCommand(exp), TestOrdersGenerator.convertToApiCommand(act));
+            assertSame(act.getCommandsBenchmark(), act.getCommandsBenchmark());
         }
     }
 
@@ -150,11 +200,10 @@ class TestDataEfficiencyTest {
 
     private static void assertSubmitCommandZeroAlloc(final PipelineType pipelineType) {
         final java.lang.management.ThreadMXBean rawBean = ManagementFactory.getThreadMXBean();
-        if (!(rawBean instanceof com.sun.management.ThreadMXBean hotspot)
-                || !hotspot.isThreadAllocatedMemorySupported()
-                || !hotspot.isThreadAllocatedMemoryEnabled()) {
-            return;
-        }
+        assumeTrue(rawBean instanceof com.sun.management.ThreadMXBean, "Thread allocation counters unavailable");
+        final var hotspot = (com.sun.management.ThreadMXBean) rawBean;
+        assumeTrue(hotspot.isThreadAllocatedMemorySupported() && hotspot.isThreadAllocatedMemoryEnabled(),
+                "Thread allocation counters disabled");
 
         final PerformanceConfiguration perfCfg = PerformanceConfiguration.baseBuilder()
                 .ringBufferSize(2 * 1024)
@@ -170,7 +219,7 @@ class TestDataEfficiencyTest {
             container.initBasicSymbols();
             container.initBasicUsers();
             final ExchangeApi api = container.getApi();
-            // Place a single resting order and cycle MOVE/NOP/CANCEL-unknown-free operations without triggering NSF logs
+            // Reuse command objects so the measurement only covers publishing.
             final ApiCommand[] cmds = new ApiCommand[]{
                     ApiNop.builder().build(),
                     new ApiPlaceOrder(100L, 1L, TestConstants.orderIdOf(1), OrderAction.BID, OrderType.GTC,
@@ -253,6 +302,5 @@ class TestDataEfficiencyTest {
             assertEquals(orderId.getLeastSignificantBits(), TestConstants.orderIdLoOf(n));
             assertEquals(n, TestConstants.orderSeqOf(orderId));
         }
-        assertTrue(true);
     }
 }

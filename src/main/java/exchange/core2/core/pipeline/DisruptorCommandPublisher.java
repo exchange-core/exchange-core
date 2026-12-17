@@ -17,10 +17,11 @@ package exchange.core2.core.pipeline;
 
 import com.lmax.disruptor.RingBuffer;
 import exchange.core2.core.common.cmd.OrderCommand;
+import exchange.core2.core.common.cmd.OrderCommandType;
 import org.agrona.collections.LongLongConsumer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
@@ -34,11 +35,12 @@ import java.util.function.ObjLongConsumer;
  */
 public final class DisruptorCommandPublisher implements ICommandPublisher {
 
-    private static final Logger log = LoggerFactory.getLogger(DisruptorCommandPublisher.class);
-
     private final RingBuffer<OrderCommand> ringBuffer;
     private final ReentrantLock publishLock;
     private volatile boolean acceptingCommands = true;
+    // Set only under the single-producer lock. Multi-producer rings never defer commands.
+    private long outerHighSeq;
+    private List<OrderCommand> deferred;
 
     public DisruptorCommandPublisher(final RingBuffer<OrderCommand> ringBuffer, final boolean singleProducer) {
         this.ringBuffer = Objects.requireNonNull(ringBuffer, "ringBuffer");
@@ -52,52 +54,52 @@ public final class DisruptorCommandPublisher implements ICommandPublisher {
 
     @Override
     public long publish(final ObjLongConsumer<OrderCommand> translator) {
-        if (publishLock != null) {
-            publishLock.lock();
-            try {
-                if (!acceptingCommands) {
-                    throw new IllegalStateException("Exchange pipeline is not accepting commands");
-                }
-                return publishUnlocked(translator);
-            } finally {
-                publishLock.unlock();
-            }
-        }
-        return publishUnlocked(translator);
-    }
-
-    private long publishUnlocked(final ObjLongConsumer<OrderCommand> translator) {
-        final long seq = ringBuffer.next();
-        try {
-            translator.accept(ringBuffer.get(seq), seq);
-        } finally {
-            ringBuffer.publish(seq);
-        }
-        return seq;
+        return publishSingle(translator, null, null);
     }
 
     @Override
     public <T> long publish(final BiConsumer<OrderCommand, T> translator, final T arg) {
+        return publishSingle(null, translator, arg);
+    }
+
+    private <T> long publishSingle(final ObjLongConsumer<OrderCommand> sequenced,
+                                   final BiConsumer<OrderCommand, T> translator, final T arg) {
         if (publishLock != null) {
             publishLock.lock();
-            try {
-                if (!acceptingCommands) {
-                    throw new IllegalStateException("Exchange pipeline is not accepting commands");
-                }
-                return publishUnlocked(translator, arg);
-            } finally {
+        }
+        try {
+            ensureAccepting();
+            return publishUnlocked(sequenced, translator, arg);
+        } finally {
+            if (publishLock != null) {
                 publishLock.unlock();
             }
         }
-        return publishUnlocked(translator, arg);
     }
 
-    private <T> long publishUnlocked(final BiConsumer<OrderCommand, T> translator, final T arg) {
-        final long seq = ringBuffer.next();
+    private void ensureAccepting() {
+        if (!acceptingCommands) {
+            throw new IllegalStateException("Exchange pipeline is not accepting commands");
+        }
+    }
+
+    private <T> long publishUnlocked(final ObjLongConsumer<OrderCommand> sequenced,
+                                     final BiConsumer<OrderCommand, T> translator, final T arg) {
+        final long seq = claim(1);
+        final OrderCommand cmd = commandAt(seq);
         try {
-            translator.accept(ringBuffer.get(seq), arg);
+            if (sequenced != null) {
+                sequenced.accept(cmd, seq);
+            } else {
+                translator.accept(cmd, arg);
+            }
+        } catch (final Throwable failure) {
+            // A claimed slot cannot be rolled back. Never execute a partial command or a stale one on wraparound.
+            cmd.resetForReuse();
+            cmd.command = OrderCommandType.NOP;
+            throw failure;
         } finally {
-            ringBuffer.publish(seq);
+            publishRange(seq, seq);
         }
         return seq;
     }
@@ -106,60 +108,111 @@ public final class DisruptorCommandPublisher implements ICommandPublisher {
     public void publishBatch(final int count,
                              final BatchTranslator translator,
                              final LongLongConsumer beforePublish) {
-        if (count <= 0) {
-            throw new IllegalArgumentException("count must be positive: " + count);
+        if (count <= 0 || count > getBufferSize()) {
+            throw new IllegalArgumentException("Invalid batch size: " + count);
         }
         if (publishLock != null) {
             publishLock.lock();
-            try {
-                if (!acceptingCommands) {
-                    throw new IllegalStateException("Exchange pipeline is not accepting commands");
-                }
-                publishBatchUnlocked(count, translator, beforePublish);
-            } finally {
+        }
+        try {
+            ensureAccepting();
+            publishBatchUnlocked(count, translator, beforePublish);
+        } finally {
+            if (publishLock != null) {
                 publishLock.unlock();
             }
-        } else {
-            publishBatchUnlocked(count, translator, beforePublish);
         }
     }
 
     private void publishBatchUnlocked(final int count,
                                       final BatchTranslator translator,
                                       final LongLongConsumer beforePublish) {
-        final long highSeq = ringBuffer.next(count);
+        final long highSeq = claim(count);
         final long lowSeq = highSeq - count + 1;
         try {
             for (int i = 0; i < count; i++) {
                 final long seq = lowSeq + i;
-                translator.translate(ringBuffer.get(seq), seq, i);
+                translator.translate(commandAt(seq), seq, i);
             }
-        } catch (final Exception ex) {
-            log.error("Batch command translation exception: ", ex);
-        } finally {
             if (beforePublish != null) {
                 beforePublish.accept(lowSeq, highSeq);
             }
-            ringBuffer.publish(lowSeq, highSeq);
+        } catch (final Throwable failure) {
+            // Keep the batch atomic and close every claimed sequence even if the callback failed.
+            for (long seq = lowSeq; seq <= highSeq; seq++) {
+                final OrderCommand cmd = commandAt(seq);
+                cmd.resetForReuse();
+                cmd.command = OrderCommandType.NOP;
+            }
+            throw failure;
+        } finally {
+            publishRange(lowSeq, highSeq);
+        }
+    }
+
+    // A single-producer ring makes every earlier slot visible when its cursor moves. A recursive
+    // publication must therefore wait for the outer translator, even when the ring has free space.
+    private long claim(final int count) {
+        if (publishLock == null) {
+            return ringBuffer.next(count);
+        }
+        if (publishLock.getHoldCount() == 1) {
+            outerHighSeq = ringBuffer.next(count);
+            return outerHighSeq;
+        }
+        if (deferred == null) {
+            deferred = new ArrayList<>();
+        }
+        for (int i = 0; i < count; i++) {
+            final OrderCommand cmd = new OrderCommand();
+            cmd.resetForReuse();
+            deferred.add(cmd);
+        }
+        return outerHighSeq + deferred.size();
+    }
+
+    private OrderCommand commandAt(final long seq) {
+        return deferred != null && seq > outerHighSeq
+                ? deferred.get((int) (seq - outerHighSeq - 1))
+                : ringBuffer.get(seq);
+    }
+
+    private void publishRange(final long low, final long high) {
+        if (deferred != null && high > outerHighSeq) {
+            return;
+        }
+        if (low == high) {
+            ringBuffer.publish(low);
+        } else {
+            ringBuffer.publish(low, high);
+        }
+        if (deferred != null) {
+            for (OrderCommand src : deferred) {
+                final long seq = ringBuffer.next();
+                final OrderCommand cmd = ringBuffer.get(seq);
+                src.writeTo(cmd);
+                cmd.resultCode = src.resultCode;
+                ringBuffer.publish(seq);
+            }
+            deferred = null;
         }
     }
 
     /**
-     * Closes external admission (when using the single-producer lock) and publishes one final internal command
+     * Closes external admission and publishes one final internal command
      * (such as {@code SHUTDOWN_SIGNAL}).
      */
     void stopAdmissionAndPublishFinal(final ObjLongConsumer<OrderCommand> finalCommand) {
         if (publishLock != null) {
             publishLock.lock();
-            try {
-                acceptingCommands = false;
-                publishUnlocked(finalCommand);
-            } finally {
+        }
+        try {
+            acceptingCommands = false;
+            publishUnlocked(finalCommand, null, null);
+        } finally {
+            if (publishLock != null) {
                 publishLock.unlock();
             }
-        } else {
-            acceptingCommands = false;
-            publishUnlocked(finalCommand);
         }
     }
 }

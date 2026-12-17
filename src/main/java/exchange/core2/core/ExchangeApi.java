@@ -131,16 +131,12 @@ public final class ExchangeApi {
         }
     }
 
-    private void putPromise(final long seq, final PromiseEntry entry) {
+    private void registerPromise(final long seq, final Consumer<OrderCommand> consumer, final CompletableFuture<?> future) {
+        final PromiseEntry entry = new PromiseEntry(consumer, future);
         pendingPromises.incrementAndGet();
         if (promises.put(seq, entry) != null) {
             pendingPromises.decrementAndGet();
         }
-    }
-
-    private void registerPromise(final long seq, final Consumer<OrderCommand> consumer, final CompletableFuture<?> future) {
-        final PromiseEntry entry = new PromiseEntry(consumer, future);
-        putPromise(seq, entry);
         final Throwable failure = pipelineFailure;
         if (failure != null && promises.remove(seq, entry)) {
             pendingPromises.decrementAndGet();
@@ -161,32 +157,28 @@ public final class ExchangeApi {
 
     private void registerCallback(final long seq, final Consumer<OrderCommand> callback) {
         if (callback != null) {
-            putPromise(seq, new PromiseEntry(callback, null));
+            registerPromise(seq, callback, null);
         }
     }
 
     public void submitCommand(ApiCommand cmd) {
         switch (cmd) {
-            case ApiMoveOrder order -> publishEvent(MOVE_ORDER_TRANSLATOR, order);
-            case ApiPlaceOrder order -> publishEvent(NEW_ORDER_TRANSLATOR, order);
-            case ApiCancelOrder order -> publishEvent(CANCEL_ORDER_TRANSLATOR, order);
-            case ApiReduceOrder order -> publishEvent(REDUCE_ORDER_TRANSLATOR, order);
-            case ApiOrderBookRequest request -> publishEvent(ORDER_BOOK_REQUEST_TRANSLATOR, request);
-            case ApiAddUser user -> publishEvent(ADD_USER_TRANSLATOR, user);
-            case ApiAdjustUserBalance adjustment -> publishEvent(ADJUST_USER_BALANCE_TRANSLATOR, adjustment);
-            case ApiResumeUser user -> publishEvent(RESUME_USER_TRANSLATOR, user);
-            case ApiRemoveUser user -> publishEvent(REMOVE_USER_TRANSLATOR, user);
-            case ApiSuspendUser user -> publishEvent(SUSPEND_USER_TRANSLATOR, user);
+            case ApiMoveOrder order -> publisher.publish(MOVE_ORDER_TRANSLATOR, order);
+            case ApiPlaceOrder order -> publisher.publish(NEW_ORDER_TRANSLATOR, order);
+            case ApiCancelOrder order -> publisher.publish(CANCEL_ORDER_TRANSLATOR, order);
+            case ApiReduceOrder order -> publisher.publish(REDUCE_ORDER_TRANSLATOR, order);
+            case ApiOrderBookRequest request -> publisher.publish(ORDER_BOOK_REQUEST_TRANSLATOR, request);
+            case ApiAddUser user -> publisher.publish(ADD_USER_TRANSLATOR, user);
+            case ApiAdjustUserBalance adjustment -> publisher.publish(ADJUST_USER_BALANCE_TRANSLATOR, adjustment);
+            case ApiResumeUser user -> publisher.publish(RESUME_USER_TRANSLATOR, user);
+            case ApiRemoveUser user -> publisher.publish(REMOVE_USER_TRANSLATOR, user);
+            case ApiSuspendUser user -> publisher.publish(SUSPEND_USER_TRANSLATOR, user);
             case ApiBinaryDataCommand binary -> publishBinaryData(binary, _ -> {});
             case ApiPersistState persist -> publishPersistCmd(persist, (_, _) -> {});
-            case ApiReset reset -> publishEvent(RESET_TRANSLATOR, reset);
-            case ApiNop nop -> publishEvent(NOP_TRANSLATOR, nop);
+            case ApiReset reset -> publisher.publish(RESET_TRANSLATOR, reset);
+            case ApiNop nop -> publisher.publish(NOP_TRANSLATOR, nop);
             default -> throw new IllegalArgumentException("Unsupported command type: " + cmd.getClass().getSimpleName());
         }
-    }
-
-    private <T> void publishEvent(final BiConsumer<OrderCommand, T> translator, final T arg) {
-        publisher.publish(translator, arg);
     }
 
     public CompletableFuture<CommandResultCode> submitCommandAsync(ApiCommand cmd) {
@@ -591,125 +583,40 @@ public final class ExchangeApi {
         cmd.resultCode = CommandResultCode.NEW;
     };
 
-    // Per-thread scratch command used by primitive/replay publish methods so they avoid capturing lambdas.
-    private static final ThreadLocal<OrderCommand> REPLAY_STAGING_CMD = ThreadLocal.withInitial(OrderCommand::new);
+    // Replay usually needs one scratch command per thread. An ICommandPublisher can re-enter the API
+    // before translating the outer payload, so that payload stays reserved until publish returns.
+    private static final class ReplayCommand extends OrderCommand {
+        boolean publishing;
+    }
 
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_BINARY_DATA_TRANSLATOR = (cmd, src) -> {
-        cmd.serviceFlags = src.serviceFlags;
-        cmd.eventsGroup = src.eventsGroup;
-        cmd.command = OrderCommandType.BINARY_DATA_COMMAND;
-        cmd.symbol = src.symbol;
-        cmd.orderIdLo = src.orderIdLo;
-        cmd.price = src.price;
-        cmd.reserveBidPrice = src.reserveBidPrice;
-        cmd.size = src.size;
-        cmd.uidHi = src.uidHi;
-        cmd.uidLo = src.uidLo;
-        cmd.timestamp = src.timestamp;
-        cmd.resultCode = CommandResultCode.NEW;
-    };
+    private static final ThreadLocal<ReplayCommand> REPLAY_STAGING_CMD = ThreadLocal.withInitial(ReplayCommand::new);
 
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_USER_TRANSLATOR = (cmd, src) -> {
-        cmd.serviceFlags = src.serviceFlags;
-        cmd.eventsGroup = src.eventsGroup;
-        cmd.command = src.command;
-        cmd.orderIdHi = -1;
-        cmd.orderIdLo = -1;
-        cmd.symbol = -1;
-        cmd.uidHi = src.uidHi;
-        cmd.uidLo = src.uidLo;
-        cmd.timestamp = src.timestamp;
-        cmd.resultCode = CommandResultCode.NEW;
-    };
-
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_BALANCE_TRANSLATOR = (cmd, src) -> {
-        cmd.serviceFlags = src.serviceFlags;
-        cmd.eventsGroup = src.eventsGroup;
-        cmd.command = OrderCommandType.BALANCE_ADJUSTMENT;
-        cmd.orderIdLo = src.orderIdLo;
-        cmd.symbol = src.symbol;
-        cmd.uidHi = src.uidHi;
-        cmd.uidLo = src.uidLo;
-        cmd.price = src.price;
-        cmd.orderType = src.orderType;
-        cmd.size = 0;
-        cmd.timestamp = src.timestamp;
-        cmd.resultCode = CommandResultCode.NEW;
-    };
-
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_PLACE_ORDER_TRANSLATOR = (cmd, src) -> {
-        cmd.serviceFlags = src.serviceFlags;
-        cmd.eventsGroup = src.eventsGroup;
-        cmd.command = OrderCommandType.PLACE_ORDER;
-        cmd.resultCode = CommandResultCode.NEW;
-        cmd.price = src.price;
-        cmd.reserveBidPrice = src.reserveBidPrice;
-        cmd.size = src.size;
-        cmd.orderIdHi = src.orderIdHi;
-        cmd.orderIdLo = src.orderIdLo;
-        cmd.timestamp = src.timestamp;
-        cmd.action = src.action;
-        cmd.orderType = src.orderType;
-        cmd.symbol = src.symbol;
-        cmd.uidHi = src.uidHi;
-        cmd.uidLo = src.uidLo;
-        cmd.orderTakerFee = src.orderTakerFee;
-        cmd.orderMakerFee = src.orderMakerFee;
-        cmd.expireAt = src.expireAt;
-        cmd.userCookie = src.userCookie;
-    };
-
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_MOVE_ORDER_TRANSLATOR = (cmd, src) -> {
-        cmd.serviceFlags = src.serviceFlags;
-        cmd.eventsGroup = src.eventsGroup;
-        cmd.command = OrderCommandType.MOVE_ORDER;
-        cmd.resultCode = CommandResultCode.NEW;
-        cmd.price = src.price;
-        cmd.orderIdHi = src.orderIdHi;
-        cmd.orderIdLo = src.orderIdLo;
-        cmd.timestamp = src.timestamp;
-        cmd.symbol = src.symbol;
-        cmd.uidHi = src.uidHi;
-        cmd.uidLo = src.uidLo;
-    };
-
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_CANCEL_ORDER_TRANSLATOR = (cmd, src) -> {
-        cmd.serviceFlags = src.serviceFlags;
-        cmd.eventsGroup = src.eventsGroup;
-        cmd.command = OrderCommandType.CANCEL_ORDER;
-        cmd.resultCode = CommandResultCode.NEW;
-        cmd.orderIdHi = src.orderIdHi;
-        cmd.orderIdLo = src.orderIdLo;
-        cmd.timestamp = src.timestamp;
-        cmd.symbol = src.symbol;
-        cmd.uidHi = src.uidHi;
-        cmd.uidLo = src.uidLo;
-    };
-
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_REDUCE_ORDER_TRANSLATOR = (cmd, src) -> {
-        cmd.serviceFlags = src.serviceFlags;
-        cmd.eventsGroup = src.eventsGroup;
-        cmd.command = OrderCommandType.REDUCE_ORDER;
-        cmd.resultCode = CommandResultCode.NEW;
-        cmd.size = src.size;
-        cmd.orderIdHi = src.orderIdHi;
-        cmd.orderIdLo = src.orderIdLo;
-        cmd.timestamp = src.timestamp;
-        cmd.symbol = src.symbol;
-        cmd.uidHi = src.uidHi;
-        cmd.uidLo = src.uidLo;
-    };
-
-    private static final BiConsumer<OrderCommand, OrderCommand> REPLAY_RESET_TRANSLATOR = (cmd, src) -> {
-        cmd.command = OrderCommandType.RESET;
-        cmd.resultCode = CommandResultCode.NEW;
-        cmd.timestamp = src.timestamp;
-    };
-
-    public void binaryData(int serviceFlags, long eventsGroup, long timestampNs, byte lastFlag, long word0, long word1, long word2, long word3, long word4, long word5) {
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
+    private static ReplayCommand prepareReplay(final OrderCommandType type, final int serviceFlags,
+                                                final long eventsGroup, final long timestampNs) {
+        final ReplayCommand cached = REPLAY_STAGING_CMD.get();
+        final ReplayCommand src = cached.publishing ? new ReplayCommand() : cached;
+        src.resetForReuse();
+        src.command = type;
         src.serviceFlags = serviceFlags;
         src.eventsGroup = eventsGroup;
+        src.timestamp = timestampNs;
+        return src;
+    }
+
+    private void publishReplay(final ReplayCommand src) {
+        src.publishing = true;
+        try {
+            publisher.publish((cmd, payload) -> {
+                payload.writeTo(cmd);
+                cmd.resultCode = CommandResultCode.NEW;
+            }, src);
+        } finally {
+            src.publishing = false;
+        }
+    }
+
+    public void binaryData(int serviceFlags, long eventsGroup, long timestampNs, byte lastFlag, long word0, long word1, long word2, long word3, long word4, long word5) {
+        final ReplayCommand src = prepareReplay(OrderCommandType.BINARY_DATA_COMMAND, serviceFlags, eventsGroup, timestampNs);
         src.symbol = lastFlag;
         src.orderIdLo = word0;
         src.price = word1;
@@ -717,8 +624,7 @@ public final class ExchangeApi {
         src.size = word3;
         src.uidHi = word4;
         src.uidLo = word5;
-        src.timestamp = timestampNs;
-        publisher.publish(REPLAY_BINARY_DATA_TRANSLATOR, src);
+        publishReplay(src);
     }
 
     public void createUser(UUID userId, Consumer<OrderCommand> callback) {
@@ -778,14 +684,13 @@ public final class ExchangeApi {
     }
 
     private void publishUserCommand(OrderCommandType type, int serviceFlags, long eventsGroup, long timestampNs, long uidHi, long uidLo) {
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
-        src.serviceFlags = serviceFlags;
-        src.eventsGroup = eventsGroup;
-        src.command = type;
+        final ReplayCommand src = prepareReplay(type, serviceFlags, eventsGroup, timestampNs);
+        src.orderIdHi = -1;
+        src.orderIdLo = -1;
+        src.symbol = -1;
         src.uidHi = uidHi;
         src.uidLo = uidLo;
-        src.timestamp = timestampNs;
-        publisher.publish(REPLAY_USER_TRANSLATOR, src);
+        publishReplay(src);
     }
 
     public void createUser(int serviceFlags, long eventsGroup, long timestampNs, long uidHi, long uidLo) {
@@ -836,17 +741,14 @@ public final class ExchangeApi {
                                   long longAmount,
                                   BalanceAdjustmentType adjustmentType) {
 
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
-        src.serviceFlags = serviceFlags;
-        src.eventsGroup = eventsGroup;
+        final ReplayCommand src = prepareReplay(OrderCommandType.BALANCE_ADJUSTMENT, serviceFlags, eventsGroup, timestampNs);
         src.orderIdLo = transactionId;
         src.symbol = currency;
         src.uidHi = uidHi;
         src.uidLo = uidLo;
         src.price = longAmount;
         src.orderType = OrderType.of(adjustmentType.getCode());
-        src.timestamp = timestampNs;
-        publisher.publish(REPLAY_BALANCE_TRANSLATOR, src);
+        publishReplay(src);
     }
 
 
@@ -999,15 +901,12 @@ public final class ExchangeApi {
                               long orderMakerFee,
                               long expireAt) {
 
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
-        src.serviceFlags = serviceFlags;
-        src.eventsGroup = eventsGroup;
+        final ReplayCommand src = prepareReplay(OrderCommandType.PLACE_ORDER, serviceFlags, eventsGroup, timestampNs);
         src.price = price;
         src.reserveBidPrice = reservedBidPrice;
         src.size = size;
         src.orderIdHi = orderIdHi;
         src.orderIdLo = orderIdLo;
-        src.timestamp = timestampNs;
         src.action = action;
         src.orderType = orderType;
         src.symbol = symbol;
@@ -1017,7 +916,7 @@ public final class ExchangeApi {
         src.orderMakerFee = orderMakerFee;
         src.expireAt = expireAt;
         src.userCookie = userCookie;
-        publisher.publish(REPLAY_PLACE_ORDER_TRANSLATOR, src);
+        publishReplay(src);
     }
 
     public void moveOrder(
@@ -1049,17 +948,14 @@ public final class ExchangeApi {
                           int symbol,
                           long uidHi, long uidLo) {
 
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
-        src.serviceFlags = serviceFlags;
-        src.eventsGroup = eventsGroup;
+        final ReplayCommand src = prepareReplay(OrderCommandType.MOVE_ORDER, serviceFlags, eventsGroup, timestampNs);
         src.price = price;
         src.orderIdHi = orderIdHi;
         src.orderIdLo = orderIdLo;
-        src.timestamp = timestampNs;
         src.symbol = symbol;
         src.uidHi = uidHi;
         src.uidLo = uidLo;
-        publisher.publish(REPLAY_MOVE_ORDER_TRANSLATOR, src);
+        publishReplay(src);
     }
 
     public void cancelOrder(
@@ -1089,16 +985,13 @@ public final class ExchangeApi {
                             int symbol,
                             long uidHi, long uidLo) {
 
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
-        src.serviceFlags = serviceFlags;
-        src.eventsGroup = eventsGroup;
+        final ReplayCommand src = prepareReplay(OrderCommandType.CANCEL_ORDER, serviceFlags, eventsGroup, timestampNs);
         src.orderIdHi = orderIdHi;
         src.orderIdLo = orderIdLo;
-        src.timestamp = timestampNs;
         src.symbol = symbol;
         src.uidHi = uidHi;
         src.uidLo = uidLo;
-        publisher.publish(REPLAY_CANCEL_ORDER_TRANSLATOR, src);
+        publishReplay(src);
     }
 
     public void reduceOrder(
@@ -1130,17 +1023,14 @@ public final class ExchangeApi {
                             int symbol,
                             long uidHi, long uidLo) {
 
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
-        src.serviceFlags = serviceFlags;
-        src.eventsGroup = eventsGroup;
+        final ReplayCommand src = prepareReplay(OrderCommandType.REDUCE_ORDER, serviceFlags, eventsGroup, timestampNs);
         src.size = reduceSize;
         src.orderIdHi = orderIdHi;
         src.orderIdLo = orderIdLo;
-        src.timestamp = timestampNs;
         src.symbol = symbol;
         src.uidHi = uidHi;
         src.uidLo = uidLo;
-        publisher.publish(REPLAY_REDUCE_ORDER_TRANSLATOR, src);
+        publishReplay(src);
     }
 
     public void groupingControl(long timestampNs, long mode) {
@@ -1159,8 +1049,7 @@ public final class ExchangeApi {
     }
 
     public void reset(long timestampNs) {
-        final OrderCommand src = REPLAY_STAGING_CMD.get();
-        src.timestamp = timestampNs;
-        publisher.publish(REPLAY_RESET_TRANSLATOR, src);
+        final ReplayCommand src = prepareReplay(OrderCommandType.RESET, 0, 0L, timestampNs);
+        publishReplay(src);
     }
 }
