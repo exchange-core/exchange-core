@@ -61,6 +61,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.ObjLongConsumer;
 
 // written by the publisher on every command
@@ -386,6 +387,36 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             try {
                 OrderCommandFrame.resetCommand(stagingCmd);
                 translator.accept(stagingCmd, seq);
+                writing = true;
+                revelator.publish(appendFrame(stagingCmd, commandGrouper.nowNs(), commandClock.read()));
+                if (deferredCommands != null) {
+                    publishDeferred();
+                }
+            } catch (final Throwable ex) {
+                cancelPublication(seq, seq + 1, writing, ex);
+                throw ex;
+            }
+            return seq;
+        } finally {
+            publishLock.unlock();
+        }
+    }
+
+    @Override
+    public <T> long publish(final BiConsumer<OrderCommand, T> translator, final T arg) {
+        publishLock.lock();
+        try {
+            ensureAccepting();
+            final long seq = nextCommandSeq;
+            if (publishLock.getHoldCount() > 1) {
+                stageNested(1, (cmd, s, i) -> translator.accept(cmd, arg), null);
+                return seq;
+            }
+            nextCommandSeq = seq + 1L;
+            boolean writing = false;
+            try {
+                OrderCommandFrame.resetCommand(stagingCmd);
+                translator.accept(stagingCmd, arg);
                 writing = true;
                 revelator.publish(appendFrame(stagingCmd, commandGrouper.nowNs(), commandClock.read()));
                 if (deferredCommands != null) {

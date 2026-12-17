@@ -23,6 +23,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiConsumer;
 import java.util.function.ObjLongConsumer;
 
 /**
@@ -69,6 +70,32 @@ public final class DisruptorCommandPublisher implements ICommandPublisher {
         final long seq = ringBuffer.next();
         try {
             translator.accept(ringBuffer.get(seq), seq);
+        } finally {
+            ringBuffer.publish(seq);
+        }
+        return seq;
+    }
+
+    @Override
+    public <T> long publish(final BiConsumer<OrderCommand, T> translator, final T arg) {
+        if (publishLock != null) {
+            publishLock.lock();
+            try {
+                if (!acceptingCommands) {
+                    throw new IllegalStateException("Exchange pipeline is not accepting commands");
+                }
+                return publishUnlocked(translator, arg);
+            } finally {
+                publishLock.unlock();
+            }
+        }
+        return publishUnlocked(translator, arg);
+    }
+
+    private <T> long publishUnlocked(final BiConsumer<OrderCommand, T> translator, final T arg) {
+        final long seq = ringBuffer.next();
+        try {
+            translator.accept(ringBuffer.get(seq), arg);
         } finally {
             ringBuffer.publish(seq);
         }

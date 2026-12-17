@@ -18,6 +18,7 @@ package exchange.core2.core.pipeline;
 import exchange.core2.core.common.cmd.OrderCommand;
 import org.agrona.collections.LongLongConsumer;
 
+import java.util.function.BiConsumer;
 import java.util.function.ObjLongConsumer;
 
 /**
@@ -43,6 +44,19 @@ public interface ICommandPublisher {
      * @return assigned 0-based logical sequence
      */
     long publish(ObjLongConsumer<OrderCommand> translator);
+
+    /**
+     * Publishes a single command translated by a stateless {@code translator} and {@code arg}, avoiding capturing
+     * lambda allocations on the hot path.
+     *
+     * @param translator populates the command from {@code arg}
+     * @param arg        command payload passed to {@code translator}
+     * @param <T>        type of {@code arg}
+     * @return assigned 0-based logical sequence
+     */
+    default <T> long publish(final BiConsumer<OrderCommand, T> translator, final T arg) {
+        return publish((cmd, seq) -> translator.accept(cmd, arg));
+    }
 
     /**
      * Publishes {@code count} contiguous commands as a batch.
