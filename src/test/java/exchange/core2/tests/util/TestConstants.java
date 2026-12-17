@@ -41,10 +41,18 @@ public final class TestConstants {
      * @param n user number
      * @return UUID of the user
      */
-    public static UUID uidOf(final long n) {
+    public static long uidHiOf(final long n) {
         final long hi = mix64(n * 0x9E3779B97F4A7C15L + 0x632BE59BD9B4E019L);
+        return (hi & ~0xF000L) | 0x4000L;
+    }
+
+    public static long uidLoOf(final long n) {
         final long lo = mix64(n ^ 0xD6E8FEB86659FD93L);
-        return new UUID((hi & ~0xF000L) | 0x4000L, (lo & 0x3FFF_FFFF_FFFF_FFFFL) | 0x8000_0000_0000_0000L);
+        return (lo & 0x3FFF_FFFF_FFFF_FFFFL) | 0x8000_0000_0000_0000L;
+    }
+
+    public static UUID uidOf(final long n) {
+        return new UUID(uidHiOf(n), uidLoOf(n));
     }
 
     // order UUIDs: random-looking version 4 ids that keep the test order number in the low 62 bits through
@@ -53,10 +61,18 @@ public final class TestConstants {
     private static final long ORDER_MUL_INV = inverseOdd(ORDER_MUL);
     private static final long LOW_62_BITS = 0x3FFF_FFFF_FFFF_FFFFL;
 
-    public static UUID orderIdOf(final long n) {
+    public static long orderIdHiOf(final long n) {
         final long hi = mix64(n * 0xD1B54A32D192ED03L + 0x8CB92BA72F3D8DD7L);
+        return (hi & ~0xF000L) | 0x4000L;
+    }
+
+    public static long orderIdLoOf(final long n) {
         final long lo = (n * ORDER_MUL) & LOW_62_BITS;
-        return new UUID((hi & ~0xF000L) | 0x4000L, lo | 0x8000_0000_0000_0000L);
+        return lo | 0x8000_0000_0000_0000L;
+    }
+
+    public static UUID orderIdOf(final long n) {
+        return new UUID(orderIdHiOf(n), orderIdLoOf(n));
     }
 
     public static long orderSeqOf(final long orderIdLo) {

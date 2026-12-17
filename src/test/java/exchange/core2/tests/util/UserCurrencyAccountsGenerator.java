@@ -69,19 +69,156 @@ public final class UserCurrencyAccountsGenerator {
         return result;
     }
 
+    /**
+     * Compact bitmask representation of generated user currency accounts (up to 64 distinct currencies).
+     * Stores one 64-bit mask per user instead of a sparse {@link BitSet} indexed by ISO currency codes up to 4150.
+     * Bit {@code b} in {@code userMasks[uid]} corresponds to {@code sortedCurrencyCodes[b]}.
+     */
+    public static final class CompactUserAccounts {
+        private final int[] sortedCurrencyCodes;
+        private final long[] userMasks;
+        private final int totalAccounts;
+
+        CompactUserAccounts(final int[] sortedCurrencyCodes, final long[] userMasks, final int totalAccounts) {
+            this.sortedCurrencyCodes = sortedCurrencyCodes;
+            this.userMasks = userMasks;
+            this.totalAccounts = totalAccounts;
+        }
+
+        public int size() {
+            return userMasks.length;
+        }
+
+        public int numUsers() {
+            return userMasks.length - 1;
+        }
+
+        public int totalAccounts() {
+            return totalAccounts;
+        }
+
+        public int[] getSortedCurrencyCodes() {
+            return sortedCurrencyCodes;
+        }
+
+        public long[] getUserMasks() {
+            return userMasks;
+        }
+
+        public int[] createUserListForSymbol(final CoreSymbolSpecification spec, final int symbolMessagesExpected) {
+            final int quoteBit = Arrays.binarySearch(sortedCurrencyCodes, spec.quoteCurrency);
+            if (quoteBit < 0) {
+                return new int[0];
+            }
+            long requiredMask = 1L << quoteBit;
+            if (spec.type != SymbolType.FUTURES_CONTRACT) {
+                final int baseBit = Arrays.binarySearch(sortedCurrencyCodes, spec.baseCurrency);
+                if (baseBit < 0) {
+                    return new int[0];
+                }
+                requiredMask |= 1L << baseBit;
+            }
+
+            final int totalUsersPlusZero = userMasks.length;
+            final int numUsersToSelect = Math.min(totalUsersPlusZero, Math.max(2, symbolMessagesExpected / 5));
+            final int[] uids = new int[numUsersToSelect];
+            int count = 0;
+
+            final Random rand = new Random(spec.symbolId);
+            int uid = 1 + rand.nextInt(totalUsersPlusZero - 1);
+            int c = 0;
+            do {
+                if ((userMasks[uid] & requiredMask) == requiredMask) {
+                    uids[count++] = uid;
+                }
+                if (++uid == totalUsersPlusZero) {
+                    uid = 1;
+                }
+                c++;
+            } while (count < numUsersToSelect && c < totalUsersPlusZero);
+
+            return count == uids.length ? uids : Arrays.copyOf(uids, count);
+        }
+
+        public List<BitSet> toBitSetList() {
+            final List<BitSet> list = new ArrayList<>(userMasks.length);
+            for (final long maskVal : userMasks) {
+                final BitSet bs = new BitSet();
+                long m = maskVal;
+                while (m != 0L) {
+                    final int bit = Long.numberOfTrailingZeros(m);
+                    bs.set(sortedCurrencyCodes[bit]);
+                    m &= m - 1L;
+                }
+                list.add(bs);
+            }
+            return list;
+        }
+    }
+
+    /**
+     * Generates the exact same user-to-currencies mapping as {@link #generateUsers(int, Collection)} in a compact
+     * {@code long[]} bitmask form (8 bytes per user instead of ~560 bytes per {@link BitSet}).
+     */
+    public static CompactUserAccounts generateUsersCompact(final int accountsToCreate, final Collection<Integer> currencies) {
+        log.debug("Generating users (compact) with {} accounts ({} currencies)...", accountsToCreate, currencies.size());
+        final ExecutionTime executionTime = new ExecutionTime();
+
+        final int[] rawCodes = currencies.stream().mapToInt(i -> i).toArray();
+        final int[] sortedCodes = Arrays.stream(rawCodes).distinct().sorted().toArray();
+        if (sortedCodes.length > Long.SIZE) {
+            throw new IllegalArgumentException("CompactUserAccounts supports at most 64 distinct currencies, got " + sortedCodes.length);
+        }
+
+        final int[] rawToSortedBit = new int[rawCodes.length];
+        for (int i = 0; i < rawCodes.length; i++) {
+            rawToSortedBit[i] = Arrays.binarySearch(sortedCodes, rawCodes[i]);
+        }
+
+        // Mean of Pareto(1, 1.5) is 3, plus 1 -> ~3.3 accounts/user on average; size slightly above to avoid resizing.
+        int capacity = Math.max(16, (int) (accountsToCreate / 3L) + 1024);
+        long[] masks = new long[capacity];
+        int size = 1; // uid=0 has no accounts (mask 0L)
+
+        final Random rand = new Random(1);
+        final RealDistribution paretoDistribution = new ParetoDistribution(new JDKRandomGenerator(0), 1, 1.5);
+
+        int totalAccountsQuota = accountsToCreate;
+        do {
+            final int accountsToOpen = Math.min(Math.min(1 + (int) paretoDistribution.sample(), sortedCodes.length), totalAccountsQuota);
+            long mask = 0L;
+            do {
+                final int bit = rawToSortedBit[rand.nextInt(rawCodes.length)];
+                mask |= 1L << bit;
+            } while (Long.bitCount(mask) != accountsToOpen);
+
+            totalAccountsQuota -= accountsToOpen;
+            if (size == masks.length) {
+                masks = Arrays.copyOf(masks, masks.length + Math.max(16, masks.length >>> 1));
+            }
+            masks[size++] = mask;
+        } while (totalAccountsQuota > 0);
+
+        final long[] trimmed = (size == masks.length) ? masks : Arrays.copyOf(masks, size);
+        log.debug("Generated {} users with {} accounts up to {} different currencies in {}",
+                trimmed.length, accountsToCreate, currencies.size(), executionTime.getTimeFormatted());
+        return new CompactUserAccounts(sortedCodes, trimmed, accountsToCreate);
+    }
+
     public static int[] createUserListForSymbol(final List<BitSet> users2currencies, final CoreSymbolSpecification spec, int symbolMessagesExpected) {
 
         // Target one eligible user per five expected commands, with a minimum target of two if the pool allows.
         int numUsersToSelect = Math.min(users2currencies.size(), Math.max(2, symbolMessagesExpected / 5));
 
-        final ArrayList<Integer> uids = new ArrayList<>();
+        final int[] uids = new int[numUsersToSelect];
+        int count = 0;
         final Random rand = new Random(spec.symbolId);
         int uid = 1 + rand.nextInt(users2currencies.size() - 1);
         int c = 0;
         do {
             BitSet accounts = users2currencies.get(uid);
             if (accounts.get(spec.quoteCurrency) && (spec.type == SymbolType.FUTURES_CONTRACT || accounts.get(spec.baseCurrency))) {
-                uids.add(uid);
+                uids[count++] = uid;
             }
             if (++uid == users2currencies.size()) {
                 uid = 1;
@@ -89,7 +226,7 @@ public final class UserCurrencyAccountsGenerator {
             //uid = 1 + rand.nextInt(users2currencies.size() - 1);
 
             c++;
-        } while (uids.size() < numUsersToSelect && c < users2currencies.size());
+        } while (count < numUsersToSelect && c < users2currencies.size());
 
 //        int expectedUsers = symbolMessagesExpected / 20000;
 //        if (uids.size() < Math.max(2, expectedUsers)) {
@@ -102,7 +239,7 @@ public final class UserCurrencyAccountsGenerator {
 
 //        log.debug("sym: " + spec.symbolId + " " + spec.type + " uids:" + uids.size() + " msg=" + symbolMessagesExpected + " numUsersToSelect=" + numUsersToSelect + " c=" + c);
 
-        return uids.stream().mapToInt(x -> x).toArray();
+        return count == uids.length ? uids : Arrays.copyOf(uids, count);
     }
 
 

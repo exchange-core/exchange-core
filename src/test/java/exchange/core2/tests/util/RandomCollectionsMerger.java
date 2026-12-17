@@ -29,9 +29,18 @@ public class RandomCollectionsMerger {
 
     public static <T> ArrayList<T> mergeCollections(final Collection<? extends Collection<T>> chunks, final long seed) {
 
+        if (chunks.size() == 1) {
+            return new ArrayList<>(chunks.iterator().next());
+        }
+
+        int totalSize = 0;
+        for (final Collection<T> chunk : chunks) {
+            totalSize += chunk.size();
+        }
+
         final JDKRandomGenerator jdkRandomGenerator = new JDKRandomGenerator(Long.hashCode(seed));
 
-        final ArrayList<T> mergedResult = new ArrayList<>();
+        final ArrayList<T> mergedResult = new ArrayList<>(totalSize);
 
         // create initial weight pairs
         List<Pair<Spliterator<T>, Double>> weightPairs = chunks.stream()
