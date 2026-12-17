@@ -21,6 +21,7 @@ import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.revelator.Revelator;
+import exchange.core2.revelator.Ring;
 
 /**
  * Fixed 12-long payload codec for {@link OrderCommand} frames stored in a {@link Revelator} ring.
@@ -117,33 +118,33 @@ final class OrderCommandFrame {
                 src.orderMakerFee);
     }
 
-    static OrderCommandType readCommandType(final long[] buffer, final int index) {
-        return CMD_BY_CODE[(int) buffer[index + OFFSET_META] & 0xFF];
+    static OrderCommandType readCommandType(final Ring buffer, final int index) {
+        return CMD_BY_CODE[(int) buffer.get(index + OFFSET_META) & 0xFF];
     }
 
-    static int readSymbol(final long[] buffer, final int index) {
-        return (int) buffer[index + OFFSET_SYMBOL_COOKIE];
+    static int readSymbol(final Ring buffer, final int index) {
+        return (int) buffer.get(index + OFFSET_SYMBOL_COOKIE);
     }
 
-    static long readUidHi(final long[] buffer, final int index) {
-        return buffer[index + OFFSET_UID_HI];
+    static long readUidHi(final Ring buffer, final int index) {
+        return buffer.get(index + OFFSET_UID_HI);
     }
 
-    static long readUidLo(final long[] buffer, final int index) {
-        return buffer[index + OFFSET_UID_LO];
+    static long readUidLo(final Ring buffer, final int index) {
+        return buffer.get(index + OFFSET_UID_LO);
     }
 
     /**
      * @param timestamp     frame header timestamp: the exchange time of the command
      * @param correlationId frame header correlation id: the events group of the command
      */
-    static void decodeInto(final long[] buffer,
+    static void decodeInto(final Ring buffer,
                            final int index,
                            final long timestamp,
                            final long correlationId,
                            final OrderCommand dst) {
-        final long w0 = buffer[index + OFFSET_META];
-        final long w1 = buffer[index + OFFSET_SYMBOL_COOKIE];
+        final long w0 = buffer.get(index + OFFSET_META);
+        final long w1 = buffer.get(index + OFFSET_SYMBOL_COOKIE);
 
         dst.command = CMD_BY_CODE[(int) w0 & 0xFF];
         final int actionCode = (byte) (w0 >>> 8);
@@ -156,16 +157,16 @@ final class OrderCommandFrame {
         dst.userCookie = (int) (w1 >>> 32);
 
         dst.eventsGroup = correlationId;
-        dst.expireAt = buffer[index + OFFSET_EXPIRE_AT];
-        dst.orderIdHi = buffer[index + OFFSET_ORDER_ID_HI];
-        dst.orderIdLo = buffer[index + OFFSET_ORDER_ID_LO];
-        dst.uidHi = buffer[index + OFFSET_UID_HI];
-        dst.uidLo = buffer[index + OFFSET_UID_LO];
-        dst.price = buffer[index + OFFSET_PRICE];
-        dst.reserveBidPrice = buffer[index + OFFSET_RESERVE_BID_PRICE];
-        dst.size = buffer[index + OFFSET_SIZE];
-        dst.orderTakerFee = buffer[index + OFFSET_ORDER_TAKER_FEE];
-        dst.orderMakerFee = buffer[index + OFFSET_ORDER_MAKER_FEE];
+        dst.expireAt = buffer.get(index + OFFSET_EXPIRE_AT);
+        dst.orderIdHi = buffer.get(index + OFFSET_ORDER_ID_HI);
+        dst.orderIdLo = buffer.get(index + OFFSET_ORDER_ID_LO);
+        dst.uidHi = buffer.get(index + OFFSET_UID_HI);
+        dst.uidLo = buffer.get(index + OFFSET_UID_LO);
+        dst.price = buffer.get(index + OFFSET_PRICE);
+        dst.reserveBidPrice = buffer.get(index + OFFSET_RESERVE_BID_PRICE);
+        dst.size = buffer.get(index + OFFSET_SIZE);
+        dst.orderTakerFee = buffer.get(index + OFFSET_ORDER_TAKER_FEE);
+        dst.orderMakerFee = buffer.get(index + OFFSET_ORDER_MAKER_FEE);
         dst.timestamp = timestamp;
 
         dst.resultCode = CommandResultCode.NEW;
