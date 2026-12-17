@@ -33,6 +33,7 @@ import exchange.core2.core.processors.journaling.ISerializationProcessor;
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
 import exchange.core2.revelator.RevelatorConfig;
+import exchange.core2.revelator.Ring;
 import exchange.core2.revelator.WaitStrategy;
 import exchange.core2.revelator.buffers.IntColumn;
 import exchange.core2.revelator.buffers.LongColumn;
@@ -664,7 +665,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
 
         @Override
-        public void handleMessage(final long[] buffer,
+        public void handleMessage(final Ring buffer,
                                   final int index,
                                   final int msgSize,
                                   final long timestamp,
@@ -754,7 +755,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
 
         @Override
-        public boolean isStep2Boundary(final long[] buffer,
+        public boolean isStep2Boundary(final Ring buffer,
                                        final int index,
                                        final int msgSize,
                                        final long timestamp,
@@ -771,7 +772,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
 
         @Override
-        public boolean handleStep1(final long[] buffer,
+        public boolean handleStep1(final Ring buffer,
                                    final int index,
                                    final int msgSize,
                                    final long timestamp,
@@ -833,7 +834,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
 
         @Override
-        public void handleStep2(final long[] buffer,
+        public void handleStep2(final Ring buffer,
                                 final int index,
                                 final int msgSize,
                                 final long timestamp,
@@ -945,7 +946,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
 
         @Override
-        public void handleMessage(final long[] buffer,
+        public void handleMessage(final Ring buffer,
                                   final int index,
                                   final int msgSize,
                                   final long timestamp,
@@ -1081,7 +1082,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         }
 
         @Override
-        public void handleMessage(final long[] buffer,
+        public void handleMessage(final Ring buffer,
                                   final int index,
                                   final int msgSize,
                                   final long timestamp,

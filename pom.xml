@@ -92,7 +92,7 @@
         <dependency>
             <groupId>exchange.core2</groupId>
             <artifactId>revelator</artifactId>
-            <version>0.6.1</version>
+            <version>0.7.0</version>
             <exclusions>
                 <exclusion>
                     <groupId>org.slf4j</groupId>
