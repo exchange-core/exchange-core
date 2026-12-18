@@ -43,9 +43,9 @@ public final class L2MarketData {
 
     /**
      * Sequence of the command that produced this snapshot, inclusive: only changes with a greater sequence apply on top.
-     * Shared by all symbols, so gaps are normal. Starts over when the exchange restarts.
+     * Shared by all symbols, so gaps are normal. Starts over when the exchange restarts. {@code -1} if unknown.
      */
-    public long referenceSeq;
+    public long referenceSeq = -1L;
 
 //    public long totalVolumeAsk;
 //    public long totalVolumeBid;

@@ -101,7 +101,7 @@ public final class SimpleEventsProcessorTest {
                 new long[]{20000L}, new long[]{7L}, new long[]{2L});
         cmd.marketData.referenceSeq = 192837L;
 
-        processor.accept(cmd, 192837L);
+        processor.accept(cmd, 192900L);
 
         verify(handler, times(1)).orderBook(orderBookCaptor.capture());
 
