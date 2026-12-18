@@ -117,6 +117,32 @@ class CommandClockTest {
         assertTrue(second >= first);
     }
 
+    @Test
+    void offsetClockReadAtNanoTimeAddsTheOffsetWithoutReadingAgain() {
+        final var offsetClock = CommandClock.offsetEpochNanoClock();
+        final CommandClock clock = new CommandClock(offsetClock);
+
+        final long before = System.nanoTime();
+        final long direct = offsetClock.getAsLong();
+        final long after = System.nanoTime();
+        final long offsetNs = clock.read(before) - before;
+
+        // the same offset for any reading, also one from long ago: read(long) does not look at the clock
+        assertEquals(offsetNs, clock.read(12_345L) - 12_345L);
+        assertTrue(direct - offsetNs >= before && direct - offsetNs <= after,
+                () -> "offset " + offsetNs + " does not match the clock: " + direct + " for nanoTime " + before + ".." + after);
+    }
+
+    @Test
+    void otherClockIsReadAsBeforeWhenGivenNanoTime() {
+        final AtomicLong wallClock = new AtomicLong(T);
+        final CommandClock clock = new CommandClock(wallClock::get);
+
+        assertEquals(T, clock.read(42L));
+        wallClock.set(T + 900);
+        assertEquals(T + 900, clock.read(42L));
+    }
+
     private static long stampLive(final CommandClock clock) {
         final OrderCommand cmd = commandWithTime(0L);
         clock.stamp(cmd, clock.read(), true);

@@ -98,7 +98,9 @@ Benchmark configuration:
 - Matching engine and risk control operations are atomic and deterministic.
 - Pipelined multi-core processing: each CPU core is responsible for certain processing stage, user accounts shard, or symbol order books shard.
   The pipeline runs on LMAX Disruptor by default. `PerformanceConfiguration` `pipelineType(PipelineType.REVELATOR)` or
-  `-Dexchange.pipeline=REVELATOR` selects the Revelator one.
+  `-Dexchange.pipeline=REVELATOR` selects the Revelator one. When only one thread submits commands at a time (a gateway
+  thread or a feed), `publisherThreads(PublisherThreads.ONE)` or `-Dexchange.publisherThreads=ONE` drops the publication
+  lock of `REVELATOR` and `DISRUPTOR_SINGLE`.
 - Spot trading and futures margin trading.
 - Maker/taker fees (defined in quote currency units).
 - Two order books implementations: simple implementation ("Naive") and performance implementation ("Direct").

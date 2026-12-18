@@ -28,6 +28,7 @@ import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.PipelineType;
+import exchange.core2.core.common.config.PublisherThreads;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.processors.journaling.DummySerializationProcessor;
 import org.junit.jupiter.api.Test;
@@ -64,8 +65,14 @@ class RevelatorIngressIntegrationTest {
 
     private static ExchangeCore start(final PipelineType type, final SerializationConfiguration serialization,
                                       final ObjLongConsumer<OrderCommand> results) {
+        return start(type, PublisherThreads.defaultFromSystemProperty(), serialization, results);
+    }
+
+    private static ExchangeCore start(final PipelineType type, final PublisherThreads publisherThreads,
+                                      final SerializationConfiguration serialization,
+                                      final ObjLongConsumer<OrderCommand> results) {
         final var performance = PerformanceConfiguration.baseBuilder()
-                .pipelineType(type).ringBufferSize(RING_SIZE).msgsInGroupLimit(4).build();
+                .pipelineType(type).publisherThreads(publisherThreads).ringBufferSize(RING_SIZE).msgsInGroupLimit(4).build();
         final var cfg = ExchangeConfiguration.defaultBuilder()
                 .performanceCfg(performance).serializationCfg(serialization).build();
         final var core = ExchangeCore.builder().exchangeConfiguration(cfg).resultsConsumer(results).build();
@@ -309,7 +316,8 @@ class RevelatorIngressIntegrationTest {
         final var release = new CountDownLatch(1);
         final var consumerEntered = new CountDownLatch(1);
         final var publisherEntered = new CountDownLatch(1);
-        final var core = start(PipelineType.REVELATOR, SerializationConfiguration.DEFAULT, (c, s) -> {
+        // shutdown runs in another thread while a publication waits: needs the lock (PublisherThreads.MANY)
+        final var core = start(PipelineType.REVELATOR, PublisherThreads.MANY, SerializationConfiguration.DEFAULT, (c, s) -> {
             consumerEntered.countDown();
             try {
                 release.await();

@@ -18,12 +18,12 @@ package exchange.core2.core.pipeline;
 import com.lmax.disruptor.RingBuffer;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
+import exchange.core2.core.common.config.PublisherThreads;
 import org.agrona.collections.LongLongConsumer;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.ObjLongConsumer;
 
@@ -31,20 +31,30 @@ import java.util.function.ObjLongConsumer;
  * {@link ICommandPublisher} backed by a Disruptor {@link RingBuffer}.
  * <p>
  * When {@code singleProducer} is {@code true}, all publication calls are serialized through a single-producer
- * admission lock so multiple gateway threads can safely publish into a {@code ProducerType.SINGLE} ring.
+ * admission lock so multiple gateway threads can safely publish into a {@code ProducerType.SINGLE} ring;
+ * with {@link PublisherThreads#ONE} the caller guarantees one thread at a time and there is no lock.
  */
 public final class DisruptorCommandPublisher implements ICommandPublisher {
 
     private final RingBuffer<OrderCommand> ringBuffer;
-    private final ReentrantLock publishLock;
+    private final PublishLock publishLock;
     private volatile boolean acceptingCommands = true;
     // Set only under the single-producer lock. Multi-producer rings never defer commands.
     private long outerHighSeq;
     private List<OrderCommand> deferred;
 
     public DisruptorCommandPublisher(final RingBuffer<OrderCommand> ringBuffer, final boolean singleProducer) {
+        this(ringBuffer, singleProducer, PublisherThreads.MANY);
+    }
+
+    /**
+     * @param publisherThreads {@link PublisherThreads#ONE}: no admission lock for a single-producer ring
+     */
+    public DisruptorCommandPublisher(final RingBuffer<OrderCommand> ringBuffer,
+                                     final boolean singleProducer,
+                                     final PublisherThreads publisherThreads) {
         this.ringBuffer = Objects.requireNonNull(ringBuffer, "ringBuffer");
-        this.publishLock = singleProducer ? new ReentrantLock() : null;
+        this.publishLock = singleProducer ? new PublishLock(publisherThreads == PublisherThreads.ONE) : null;
     }
 
     @Override
@@ -156,7 +166,7 @@ public final class DisruptorCommandPublisher implements ICommandPublisher {
         if (publishLock == null) {
             return ringBuffer.next(count);
         }
-        if (publishLock.getHoldCount() == 1) {
+        if (publishLock.holdCount() == 1) {
             outerHighSeq = ringBuffer.next(count);
             return outerHighSeq;
         }

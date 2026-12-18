@@ -88,7 +88,7 @@ public final class DisruptorExchangePipeline implements IExchangePipeline {
                 coreWaitStrategy.getDisruptorWaitStrategyFactory().get());
 
         final RingBuffer<OrderCommand> ringBuffer = disruptor.getRingBuffer();
-        this.publisher = new DisruptorCommandPublisher(ringBuffer, singleProducer);
+        this.publisher = new DisruptorCommandPublisher(ringBuffer, singleProducer, perfCfg.getPublisherThreads());
 
         final DisruptorExceptionHandler<OrderCommand> exceptionHandler = new DisruptorExceptionHandler<>("main", (ex, seq) -> {
             log.error("Exception thrown on sequence={}", seq, ex);
