@@ -30,6 +30,9 @@ public class ThroughputTestsModule {
 
     private static final Logger log = LoggerFactory.getLogger(ThroughputTestsModule.class);
 
+    private static final boolean VERIFY_EVERY_ITERATION =
+            Boolean.parseBoolean(System.getProperty("perf.verify.everyIteration", "true"));
+
     public static void throughputTestImpl(final PerformanceConfiguration performanceCfg,
                                           final TestDataParameters testDataParameters,
                                           final InitialStateConfiguration initialStateCfg,
@@ -46,24 +49,30 @@ public class ThroughputTestsModule {
                                 container.loadSymbolsUsersAndPrefillOrdersNoLog(testDataFutures);
 
                                 // collect the prefill garbage now, so that no young pause falls into the measured phase
-                                System.gc();
+                                if (!LatencyTestsModule.isEpsilonGc()) {
+                                    System.gc();
+                                }
 
                                 final float perfMt = container.benchmarkMtps(testDataFutures.getGenResult().join().apiCommandsBenchmark.join());
                                 log.info("{}. {} MT/s", j, String.format("%.3f", perfMt));
 
-                                assertTrue(container.totalBalanceReport().isGlobalBalancesAllZero());
+                                if (VERIFY_EVERY_ITERATION || j == 0 || j == iterations - 1) {
+                                    assertTrue(container.totalBalanceReport().isGlobalBalancesAllZero());
 
-                                // Check the final L2 order book for each symbol.
-                                testDataFutures.coreSymbolSpecifications.join().forEach(
-                                        symbol -> assertEquals(
-                                                testDataFutures.getGenResult().join().getGenResults().get(symbol.symbolId).getFinalOrderBookSnapshot(),
-                                                container.requestCurrentOrderBook(symbol.symbolId)));
+                                    // Check the final L2 order book for each symbol.
+                                    testDataFutures.coreSymbolSpecifications.join().forEach(
+                                            symbol -> assertEquals(
+                                                    testDataFutures.getGenResult().join().getGenResults().get(symbol.symbolId).getFinalOrderBookSnapshot(),
+                                                    container.requestCurrentOrderBook(symbol.symbolId)));
+                                }
 
                                 // TODO compare matcher events, per-account balances and positions.
 
                                 container.resetExchangeCore();
 
-                                System.gc();
+                                if (!LatencyTestsModule.isEpsilonGc()) {
+                                    System.gc();
+                                }
 
                                 return perfMt;
                             })

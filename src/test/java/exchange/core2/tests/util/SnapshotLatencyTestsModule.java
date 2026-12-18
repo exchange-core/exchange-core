@@ -201,6 +201,7 @@ public final class SnapshotLatencyTestsModule {
 
                 container.executeTestingThread(() -> {
                     long previousJournalSnapshotId = 0L;
+                    final long[] plannedNs = new long[testDataFutures.genResult.join().getApiCommandsBenchmark().join().size()];
                     for (int iter = 0; iter < totalIterations; iter++) {
                         final boolean warmup = iter < warmupCycles;
                         final int displayIndex = warmup ? iter + 1 : (iter - warmupCycles) + 1;
@@ -218,7 +219,8 @@ public final class SnapshotLatencyTestsModule {
                                 snapshotTriggerFraction,
                                 displayIndex,
                                 warmup,
-                                iter == 0);
+                                iter == 0,
+                                plannedNs);
 
                         if (enableJournaling) {
                             // Journal files for previousJournalSnapshotId were closed when PERSIST_STATE_RISK rotated to snapshotId.
@@ -258,7 +260,8 @@ public final class SnapshotLatencyTestsModule {
             final double snapshotTriggerFraction,
             final int displayIndex,
             final boolean warmup,
-            final boolean logLoad) {
+            final boolean logLoad,
+            final long[] plannedNs) {
 
         try {
             if (logLoad) {
@@ -268,15 +271,16 @@ public final class SnapshotLatencyTestsModule {
             }
 
             // Collect prefill garbage before starting the open-loop latency measurement window.
-            System.gc();
-            Thread.sleep(200);
+            if (!LatencyTestsModule.isEpsilonGc()) {
+                System.gc();
+                Thread.sleep(200);
+            }
 
             final TestOrdersGenerator.MultiSymbolGenResult genResult = testDataFutures.genResult.join();
             final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
             final int totalCommands = benchmarkCommands.size();
             final int snapshotTriggerIdx = Math.max(1, Math.min(totalCommands - 1, (int) (totalCommands * snapshotTriggerFraction)));
 
-            final long[] plannedNs = new long[totalCommands];
             final CountDownLatch latchBenchmark = new CountDownLatch(totalCommands);
 
             final Histogram preHist = new Histogram(HIGHEST_TRACKABLE_NS, HISTOGRAM_SIG_DIGITS);
@@ -439,8 +443,10 @@ public final class SnapshotLatencyTestsModule {
             final double achievedMtps = totalCommands / (runDurationNs / 1_000_000_000.0) / 1_000_000.0;
 
             container.resetExchangeCore();
-            System.gc();
-            Thread.sleep(300);
+            if (!LatencyTestsModule.isEpsilonGc()) {
+                System.gc();
+                Thread.sleep(300);
+            }
 
             return new IterationMetrics(
                     displayIndex,
