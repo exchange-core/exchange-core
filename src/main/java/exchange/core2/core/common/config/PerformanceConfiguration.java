@@ -114,6 +114,11 @@ public final class PerformanceConfiguration {
      */
     private final PipelineType pipelineType;
 
+    /*
+     * Which threads may publish commands: any (a lock where the pipeline needs one) or one at a time without a lock
+     */
+    private final PublisherThreads publisherThreads;
+
     @Override
     public String toString() {
         return "PerformanceConfiguration{" +
@@ -129,6 +134,7 @@ public final class PerformanceConfiguration {
                 ", orderBookFactory=" + (orderBookFactory == null ? null : orderBookFactory.getClass().getSimpleName()) +
                 ", binaryCommandsLz4CompressorFactory=" + (binaryCommandsLz4CompressorFactory == null ? null : binaryCommandsLz4CompressorFactory.getClass().getSimpleName()) +
                 ", pipelineType=" + pipelineType +
+                ", publisherThreads=" + publisherThreads +
                 ", epochNanoClock=" + (epochNanoClock == null ? null : epochNanoClock.getClass().getSimpleName()) +
                 '}';
     }
@@ -253,6 +259,38 @@ public final class PerformanceConfiguration {
             Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory,
             PipelineType pipelineType,
             LongSupplier epochNanoClock) {
+        this(
+                ringBufferSize,
+                matchingEnginesNum,
+                riskEnginesNum,
+                msgsInGroupLimit,
+                maxGroupDurationNs,
+                sendL2ForEveryCmd,
+                l2RefreshDepth,
+                threadFactory,
+                waitStrategy,
+                orderBookFactory,
+                binaryCommandsLz4CompressorFactory,
+                pipelineType,
+                epochNanoClock,
+                null);
+    }
+
+    public PerformanceConfiguration(
+            int ringBufferSize,
+            int matchingEnginesNum,
+            int riskEnginesNum,
+            int msgsInGroupLimit,
+            int maxGroupDurationNs,
+            boolean sendL2ForEveryCmd,
+            int l2RefreshDepth,
+            ThreadFactory threadFactory,
+            CoreWaitStrategy waitStrategy,
+            IOrderBook.OrderBookFactory orderBookFactory,
+            Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory,
+            PipelineType pipelineType,
+            LongSupplier epochNanoClock,
+            PublisherThreads publisherThreads) {
         this.ringBufferSize = ringBufferSize;
         this.matchingEnginesNum = matchingEnginesNum;
         this.riskEnginesNum = riskEnginesNum;
@@ -266,6 +304,7 @@ public final class PerformanceConfiguration {
         this.binaryCommandsLz4CompressorFactory = binaryCommandsLz4CompressorFactory;
         this.pipelineType = pipelineType != null ? pipelineType : PipelineType.defaultFromSystemProperty();
         this.epochNanoClock = epochNanoClock;
+        this.publisherThreads = publisherThreads != null ? publisherThreads : PublisherThreads.defaultFromSystemProperty();
     }
 
     public static PerformanceConfigurationBuilder builder() {
@@ -320,6 +359,10 @@ public final class PerformanceConfiguration {
         return this.pipelineType;
     }
 
+    public PublisherThreads getPublisherThreads() {
+        return this.publisherThreads;
+    }
+
     /**
      * @return the configured clock of nanoseconds since the Unix epoch, or a new {@link CommandClock#offsetEpochNanoClock()}
      * when none is configured
@@ -342,6 +385,7 @@ public final class PerformanceConfiguration {
         private Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory;
         private PipelineType pipelineType;
         private LongSupplier epochNanoClock;
+        private PublisherThreads publisherThreads;
 
         PerformanceConfigurationBuilder() {
         }
@@ -415,6 +459,15 @@ public final class PerformanceConfiguration {
             return this;
         }
 
+        /**
+         * @param publisherThreads which threads may publish commands; null for
+         *                         {@link PublisherThreads#defaultFromSystemProperty()}
+         */
+        public PerformanceConfigurationBuilder publisherThreads(PublisherThreads publisherThreads) {
+            this.publisherThreads = publisherThreads;
+            return this;
+        }
+
         public PerformanceConfiguration build() {
             return new PerformanceConfiguration(
                     this.ringBufferSize,
@@ -429,7 +482,8 @@ public final class PerformanceConfiguration {
                     this.orderBookFactory,
                     this.binaryCommandsLz4CompressorFactory,
                     this.pipelineType,
-                    this.epochNanoClock);
+                    this.epochNanoClock,
+                    this.publisherThreads);
         }
 
         @Override
@@ -446,6 +500,7 @@ public final class PerformanceConfiguration {
                     + ", orderBookFactory=" + this.orderBookFactory
                     + ", binaryCommandsLz4CompressorFactory=" + this.binaryCommandsLz4CompressorFactory
                     + ", pipelineType=" + this.pipelineType
+                    + ", publisherThreads=" + this.publisherThreads
                     + ", epochNanoClock=" + this.epochNanoClock + ")";
         }
     }

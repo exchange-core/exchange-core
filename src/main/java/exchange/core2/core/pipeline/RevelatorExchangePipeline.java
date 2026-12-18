@@ -25,6 +25,7 @@ import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PublisherThreads;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.processors.MatchingEngineRouter;
 import exchange.core2.core.processors.ResultsHandler;
@@ -61,7 +62,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.ObjLongConsumer;
 
@@ -108,11 +108,12 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     private final int logicalRingBufferSize;
     private final Revelator revelator;
     private final CommandGrouper commandGrouper;
-    // assigns the exchange time before the frame is written, guarded by publishLock
+    // assigns the exchange time before the frame is written, guarded by publishLock. One System.nanoTime() reading per
+    // publication serves both the grouper and this clock (CommandClock.read(long)).
     private final CommandClock commandClock;
 
-    // Single-producer ingress state guarded by publishLock
-    private final ReentrantLock publishLock = new ReentrantLock();
+    // Single-producer ingress state guarded by publishLock (with PublisherThreads.ONE only the caller guards it)
+    private final PublishLock publishLock;
     private final OrderCommand stagingCmd = new StageCommand();
     // Allocated only when a before-publication callback submits another command.
     private List<OrderCommand> deferredCommands;
@@ -175,6 +176,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 System::nanoTime,
                 () -> afterMeFence.getOpaque() / OrderCommandFrame.FRAME_LONGS);
         this.commandClock = new CommandClock(perfCfg.getEpochNanoClock());
+        this.publishLock = new PublishLock(perfCfg.getPublisherThreads() == PublisherThreads.ONE);
     }
 
     @SuppressWarnings("unchecked")
@@ -389,7 +391,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         try {
             ensureAccepting();
             final long seq = nextCommandSeq;
-            if (publishLock.getHoldCount() > 1) {
+            if (publishLock.holdCount() > 1) {
                 stageNested(1, (cmd, s, _) -> translate(cmd, s, sequenced, translator, arg), null);
                 return seq;
             }
@@ -399,7 +401,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 stagingCmd.resetForReuse();
                 translate(stagingCmd, seq, sequenced, translator, arg);
                 writing = true;
-                revelator.publish(appendFrame(stagingCmd, commandGrouper.nowNs(), commandClock.read()));
+                final long nowNs = System.nanoTime();
+                revelator.publish(appendFrame(stagingCmd, nowNs, commandClock.read(nowNs)));
                 if (deferredCommands != null) {
                     publishDeferred();
                 }
@@ -433,7 +436,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         publishLock.lock();
         try {
             ensureAccepting();
-            if (publishLock.getHoldCount() > 1) {
+            if (publishLock.holdCount() > 1) {
                 stageNested(count, translator, beforePublish);
                 return;
             }
@@ -445,8 +448,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 if (beforePublish != null) {
                     beforePublish.accept(lowSeq, endSeq - 1);
                 }
-                final long nowNs = commandGrouper.nowNs();
-                final long clockNs = commandClock.read();
+                final long nowNs = System.nanoTime();
+                final long clockNs = commandClock.read(nowNs);
                 long lastEnd = -1L;
                 for (int i = 0; i < count; i++) {
                     final long seq = lowSeq + i;
@@ -509,8 +512,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     }
 
     private void publishDeferred() {
-        final long nowNs = commandGrouper.nowNs();
-        final long clockNs = commandClock.read();
+        final long nowNs = System.nanoTime();
+        final long clockNs = commandClock.read(nowNs);
         for (final OrderCommand cmd : deferredCommands) {
             revelator.publish(appendFrame(cmd, nowNs, clockNs));
         }
@@ -523,7 +526,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             revelator.abort(failure);
         }
         nextCommandSeq = lowSeq;
-        if (publishLock.getHoldCount() == 1) {
+        if (publishLock.holdCount() == 1) {
             deferredCommands = null;
         }
     }
@@ -550,7 +553,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
         try {
             // Let the admitted producer finish its last publication before sending the stop frame.
-            if (!publishLock.tryLock(timeoutNs, TimeUnit.NANOSECONDS)) {
+            if (!publishLock.tryLock(timeoutNs)) {
                 throw new TimeoutException("publisher did not finish before the shutdown deadline");
             }
             final CompletableFuture<Void> stopped;
