@@ -707,14 +707,12 @@ public interface IEventsHandler {
         public final long timestamp;
 
         /**
-         * Sequence of the last command included in this snapshot, see {@link exchange.core2.core.common.L2MarketData#referenceSeq}.
-         * {@code -1} when the snapshot has no sequence.
+         * Sequence of the last command in this snapshot, {@code -1} if unknown. See {@link exchange.core2.core.common.L2MarketData#referenceSeq}.
          */
         public final long referenceSeq;
 
         /**
-         * Creates a snapshot without a sequence: {@link #referenceSeq} is {@code -1}. Such a snapshot cannot tell which
-         * changes it already includes, so it cannot be combined with a delta feed.
+         * Creates a snapshot without a sequence ({@code referenceSeq = -1}).
          */
         public OrderBook(int symbol, List<OrderBookRecord> asks, List<OrderBookRecord> bids, long timestamp) {
             this(symbol, asks, bids, timestamp, -1L);
