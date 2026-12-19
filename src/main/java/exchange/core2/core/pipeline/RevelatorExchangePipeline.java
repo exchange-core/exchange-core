@@ -19,12 +19,12 @@ import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.common.CoreWaitStrategy;
 import exchange.core2.core.common.L2MarketData;
 import exchange.core2.core.common.MatcherTradeEvent;
-import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PublisherThreads;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.processors.MatchingEngineRouter;
 import exchange.core2.core.processors.ResultsHandler;
@@ -35,7 +35,6 @@ import exchange.core2.revelator.Revelator;
 import exchange.core2.revelator.RevelatorConfig;
 import exchange.core2.revelator.Ring;
 import exchange.core2.revelator.WaitStrategy;
-import exchange.core2.revelator.buffers.IntColumn;
 import exchange.core2.revelator.buffers.LongColumn;
 import exchange.core2.revelator.buffers.ObjectColumn;
 import exchange.core2.revelator.fences.AggregatingMinFence;
@@ -61,7 +60,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
 import java.util.function.ObjLongConsumer;
 
@@ -88,8 +86,10 @@ abstract class ResultsApiRhsPad extends ResultsApi {
  * <p>
  * Uses fixed 16-long command frames ({@code CURSOR} + {@code PACKED}), inline {@link CommandGrouper} on a
  * single-producer admission lock, {@link TwoStepFlowProcessor} per risk shard, {@link SimpleFlowProcessor} for
- * optional journaling, matching engine shards, and results, and dense single-writer columns indexed by
- * {@code frameOrdinal} for all stage outputs.
+ * optional journaling, matching engine shards, and results. Orders (place, move, cancel, reduce) are decoded once, by
+ * the risk shard of their user, into an {@link OrderCommand} per frame ordinal; matching, risk release and results work
+ * on that object, as the stages of the Disruptor pipeline share its ring entries. The outputs of the other commands go
+ * to dense single-writer columns indexed by {@code frameOrdinal}.
  */
 public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements IExchangePipeline {
 
@@ -102,17 +102,19 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     // boundary; 4 and 1 are slower than 16, 256 is slower too.
     private static final int RISK_RELEASE_EVERY = 16;
     // Matching: a quarter of a group, at most this. With groups of 256 it is 64: 7.0 MT/s, 6.5 with 256 and 6.1 with 16,
-    // probably because results and R2 follow ME too closely then and take the lines of the columns from it.
+    // probably because results and R2 follow ME too closely then and take its cache lines (measured when ME wrote order
+    // results to columns).
     private static final int MATCHING_RELEASE_EVERY_MAX = 256;
 
     private final int logicalRingBufferSize;
     private final Revelator revelator;
     private final CommandGrouper commandGrouper;
-    // assigns the exchange time before the frame is written, guarded by publishLock
+    // assigns the exchange time before the frame is written, guarded by publishLock. One System.nanoTime() reading per
+    // publication serves both the grouper and this clock (CommandClock.read(long)).
     private final CommandClock commandClock;
 
-    // Single-producer ingress state guarded by publishLock
-    private final ReentrantLock publishLock = new ReentrantLock();
+    // Single-producer ingress state guarded by publishLock (with PublisherThreads.ONE only the caller guards it)
+    private final PublishLock publishLock;
     private final OrderCommand stagingCmd = new StageCommand();
     // Allocated only when a before-publication callback submits another command.
     private List<OrderCommand> deferredCommands;
@@ -175,6 +177,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 System::nanoTime,
                 () -> afterMeFence.getOpaque() / OrderCommandFrame.FRAME_LONGS);
         this.commandClock = new CommandClock(perfCfg.getEpochNanoClock());
+        this.publishLock = new PublishLock(perfCfg.getPublisherThreads() == PublisherThreads.ONE);
     }
 
     @SuppressWarnings("unchecked")
@@ -207,18 +210,24 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         final ObjectColumn<L2MarketData>[] meMarketData = new ObjectColumn[meCount];
         final LongColumn[] mePrice = new LongColumn[meCount];
         final LongColumn[] meReserveBidPrice = new LongColumn[meCount];
-        final LongColumn[] meOrderTakerFee = new LongColumn[meCount];
-        final LongColumn[] meOrderMakerFee = new LongColumn[meCount];
-        final IntColumn[] meAction = new IntColumn[meCount];
         for (int m = 0; m < meCount; m++) {
             meResultCodes[m] = ObjectColumn.forRing(config, payloadLongs);
             meEvents[m] = ObjectColumn.forRing(config, payloadLongs);
             meMarketData[m] = ObjectColumn.forRing(config, payloadLongs);
             mePrice[m] = LongColumn.forRing(config, payloadLongs);
             meReserveBidPrice[m] = LongColumn.forRing(config, payloadLongs);
-            meOrderTakerFee[m] = LongColumn.forRing(config, payloadLongs);
-            meOrderMakerFee[m] = LongColumn.forRing(config, payloadLongs);
-            meAction[m] = IntColumn.forRing(config, payloadLongs);
+        }
+
+        // One order command per frame ordinal. 16-long frames fill the power-of-two ring exactly, so it holds
+        // bufferSize / 16 frames, and the publisher reuses an ordinal only after every R2 shard and E have released it.
+        // Plain commands, not padded StageCommand: the array is 2.3 times smaller and measured faster.
+        final int ordinals = config.getBufferSize() / OrderCommandFrame.FRAME_LONGS;
+        if (Integer.bitCount(ordinals) != 1 || ordinals * OrderCommandFrame.FRAME_LONGS != config.getBufferSize()) {
+            throw new IllegalStateException("ring must hold a power-of-two number of frames: " + config.getBufferSize());
+        }
+        final OrderCommand[] orderCommands = new OrderCommand[ordinals];
+        for (int i = 0; i < ordinals; i++) {
+            orderCommands[i] = new OrderCommand();
         }
 
         final List<IFlowProcessor> processors = new ArrayList<>(riskCount + meCount + (enableJournaling ? 2 : 1));
@@ -257,16 +266,12 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     r,
                     meMask,
                     riskEngines.get(r),
+                    orderCommands,
                     r1ResultCodes[r],
                     r1BinaryEvents[r],
                     meResultCodes,
-                    meEvents,
-                    meMarketData,
                     mePrice,
-                    meReserveBidPrice,
-                    meOrderTakerFee,
-                    meOrderMakerFee,
-                    meAction);
+                    meReserveBidPrice);
             final TwoStepFlowProcessor proc = new TwoStepFlowProcessor(
                     handler,
                     readersFence,
@@ -290,17 +295,14 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             final MatchingEngineHandler handler = new MatchingEngineHandler(
                     m,
                     meMask,
-                    r1Mask,
                     matchingEngines.get(m),
+                    orderCommands,
                     r1ResultCodes,
                     meResultCodes[m],
                     meEvents[m],
                     meMarketData[m],
                     mePrice[m],
-                    meReserveBidPrice[m],
-                    meOrderTakerFee[m],
-                    meOrderMakerFee[m],
-                    meAction[m]);
+                    meReserveBidPrice[m]);
             final SimpleFlowProcessor meProc =
                     new SimpleFlowProcessor(handler, afterR1Fence, config, matchingReleaseEveryLongs);
             meReleasingFences[m] = meProc.getReleasingFence();
@@ -332,16 +334,14 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                         resultsConsumer,
                         r1Mask,
                         meMask,
+                        orderCommands,
                         r1ResultCodes,
                         r1BinaryEvents,
                         meResultCodes,
                         meEvents,
                         meMarketData,
                         mePrice,
-                        meReserveBidPrice,
-                        meOrderTakerFee,
-                        meOrderMakerFee,
-                        meAction),
+                        meReserveBidPrice),
                 resultsInboundFence,
                 config);
         processors.add(resultsProcessor);
@@ -389,7 +389,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         try {
             ensureAccepting();
             final long seq = nextCommandSeq;
-            if (publishLock.getHoldCount() > 1) {
+            if (publishLock.holdCount() > 1) {
                 stageNested(1, (cmd, s, _) -> translate(cmd, s, sequenced, translator, arg), null);
                 return seq;
             }
@@ -399,7 +399,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 stagingCmd.resetForReuse();
                 translate(stagingCmd, seq, sequenced, translator, arg);
                 writing = true;
-                revelator.publish(appendFrame(stagingCmd, commandGrouper.nowNs(), commandClock.read()));
+                final long nowNs = System.nanoTime();
+                revelator.publish(appendFrame(stagingCmd, nowNs, commandClock.read(nowNs)));
                 if (deferredCommands != null) {
                     publishDeferred();
                 }
@@ -433,7 +434,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         publishLock.lock();
         try {
             ensureAccepting();
-            if (publishLock.getHoldCount() > 1) {
+            if (publishLock.holdCount() > 1) {
                 stageNested(count, translator, beforePublish);
                 return;
             }
@@ -445,8 +446,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 if (beforePublish != null) {
                     beforePublish.accept(lowSeq, endSeq - 1);
                 }
-                final long nowNs = commandGrouper.nowNs();
-                final long clockNs = commandClock.read();
+                final long nowNs = System.nanoTime();
+                final long clockNs = commandClock.read(nowNs);
                 long lastEnd = -1L;
                 for (int i = 0; i < count; i++) {
                     final long seq = lowSeq + i;
@@ -509,8 +510,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     }
 
     private void publishDeferred() {
-        final long nowNs = commandGrouper.nowNs();
-        final long clockNs = commandClock.read();
+        final long nowNs = System.nanoTime();
+        final long clockNs = commandClock.read(nowNs);
         for (final OrderCommand cmd : deferredCommands) {
             revelator.publish(appendFrame(cmd, nowNs, clockNs));
         }
@@ -523,7 +524,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             revelator.abort(failure);
         }
         nextCommandSeq = lowSeq;
-        if (publishLock.getHoldCount() == 1) {
+        if (publishLock.holdCount() == 1) {
             deferredCommands = null;
         }
     }
@@ -550,7 +551,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
         try {
             // Let the admitted producer finish its last publication before sending the stop frame.
-            if (!publishLock.tryLock(timeoutNs, TimeUnit.NANOSECONDS)) {
+            if (!publishLock.tryLock(timeoutNs)) {
                 throw new TimeoutException("publisher did not finish before the shutdown deadline");
             }
             final CompletableFuture<Void> stopped;
@@ -732,16 +733,13 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         private final int shardId;
         private final int meMask;
         private final RiskEngine riskEngine;
+        private final OrderCommand[] orderCommands;
+        private final int orderCommandsMask;
         private final ObjectColumn<CommandResultCode> r1Result;
         private final ObjectColumn<MatcherTradeEvent> r1BinaryEvents;
         private final ObjectColumn<CommandResultCode>[] meResultCodes;
-        private final ObjectColumn<MatcherTradeEvent>[] meEvents;
-        private final ObjectColumn<L2MarketData>[] meMarketData;
         private final LongColumn[] mePrice;
         private final LongColumn[] meReserveBidPrice;
-        private final LongColumn[] meOrderTakerFee;
-        private final LongColumn[] meOrderMakerFee;
-        private final IntColumn[] meAction;
 
         private final OrderCommand r1Cmd = new StageCommand();
         private final OrderCommand r2Cmd = new StageCommand();
@@ -750,29 +748,22 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         RiskTwoStepHandler(final int shardId,
                            final int meMask,
                            final RiskEngine riskEngine,
+                           final OrderCommand[] orderCommands,
                            final ObjectColumn<CommandResultCode> r1Result,
                            final ObjectColumn<MatcherTradeEvent> r1BinaryEvents,
                            final ObjectColumn<CommandResultCode>[] meResultCodes,
-                           final ObjectColumn<MatcherTradeEvent>[] meEvents,
-                           final ObjectColumn<L2MarketData>[] meMarketData,
                            final LongColumn[] mePrice,
-                           final LongColumn[] meReserveBidPrice,
-                           final LongColumn[] meOrderTakerFee,
-                           final LongColumn[] meOrderMakerFee,
-                           final IntColumn[] meAction) {
+                           final LongColumn[] meReserveBidPrice) {
             this.shardId = shardId;
             this.meMask = meMask;
             this.riskEngine = riskEngine;
+            this.orderCommands = orderCommands;
+            this.orderCommandsMask = orderCommands.length - 1;
             this.r1Result = r1Result;
             this.r1BinaryEvents = r1BinaryEvents;
             this.meResultCodes = meResultCodes;
-            this.meEvents = meEvents;
-            this.meMarketData = meMarketData;
             this.mePrice = mePrice;
             this.meReserveBidPrice = meReserveBidPrice;
-            this.meOrderTakerFee = meOrderTakerFee;
-            this.meOrderMakerFee = meOrderMakerFee;
-            this.meAction = meAction;
         }
 
         @Override
@@ -803,10 +794,31 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                                    final long frameOrdinal) {
             final OrderCommandType cmdType = OrderCommandFrame.readCommandType(buffer, index);
             switch (cmdType) {
-                case MOVE_ORDER, CANCEL_ORDER, REDUCE_ORDER, ORDER_BOOK_REQUEST, NOP, GROUPING_CONTROL -> {
+                // Orders: the shard of the user decodes the frame into the shared command of its ordinal, the only
+                // decoding ME, R2 and E get. ME waits for every R1 shard, so it sees what any of them wrote.
+                case PLACE_ORDER -> {
+                    if (!riskEngine.uidForThisHandler(
+                            OrderCommandFrame.readUidHi(buffer, index),
+                            OrderCommandFrame.readUidLo(buffer, index))) {
+                        return false;
+                    }
+                    final OrderCommand cmd = orderCommands[(int) frameOrdinal & orderCommandsMask];
+                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, cmd);
+                    return riskEngine.preProcessCommand(frameOrdinal, cmd);
+                }
+                case MOVE_ORDER, CANCEL_ORDER, REDUCE_ORDER -> {
+                    if (riskEngine.uidForThisHandler(
+                            OrderCommandFrame.readUidHi(buffer, index),
+                            OrderCommandFrame.readUidLo(buffer, index))) {
+                        OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId,
+                                orderCommands[(int) frameOrdinal & orderCommandsMask]);
+                    }
                     return false;
                 }
-                case PLACE_ORDER, ADD_USER, BALANCE_ADJUSTMENT, SUSPEND_USER, RESUME_USER, REMOVE_USER -> {
+                case ORDER_BOOK_REQUEST, NOP, GROUPING_CONTROL -> {
+                    return false;
+                }
+                case ADD_USER, BALANCE_ADJUSTMENT, SUSPEND_USER, RESUME_USER, REMOVE_USER -> {
                     if (!riskEngine.uidForThisHandler(
                             OrderCommandFrame.readUidHi(buffer, index),
                             OrderCommandFrame.readUidLo(buffer, index))) {
@@ -865,34 +877,12 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                                 final long frameOrdinal) {
             final OrderCommandType cmdType = OrderCommandFrame.readCommandType(buffer, index);
             switch (cmdType) {
-                case PLACE_ORDER -> {
-                    final int m = OrderCommandFrame.readSymbol(buffer, index) & meMask;
-                    final MatcherTradeEvent ev = meEvents[m].get(frameOrdinal);
-                    final L2MarketData md = meMarketData[m].get(frameOrdinal);
-                    if (ev == null && md == null) {
-                        return;
+                case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
+                    // every shard: trades settle makers of all users; E reads the same command concurrently
+                    final OrderCommand cmd = orderCommands[(int) frameOrdinal & orderCommandsMask];
+                    if (cmd.matcherEvent != null || cmd.marketData != null) {
+                        riskEngine.handlerRiskRelease(frameOrdinal, cmd);
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
-                    r2Cmd.matcherEvent = ev;
-                    r2Cmd.marketData = md;
-                    riskEngine.handlerRiskRelease(frameOrdinal, r2Cmd);
-                }
-                case CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
-                    final int m = OrderCommandFrame.readSymbol(buffer, index) & meMask;
-                    final MatcherTradeEvent ev = meEvents[m].get(frameOrdinal);
-                    final L2MarketData md = meMarketData[m].get(frameOrdinal);
-                    if (ev == null && md == null) {
-                        return;
-                    }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
-                    r2Cmd.matcherEvent = ev;
-                    r2Cmd.marketData = md;
-                    final int actionCode = meAction[m].get(frameOrdinal);
-                    r2Cmd.action = actionCode < 0 ? null : OrderAction.of((byte) actionCode);
-                    r2Cmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
-                    r2Cmd.orderTakerFee = meOrderTakerFee[m].get(frameOrdinal);
-                    r2Cmd.orderMakerFee = meOrderMakerFee[m].get(frameOrdinal);
-                    riskEngine.handlerRiskRelease(frameOrdinal, r2Cmd);
                 }
                 case ORDER_BOOK_REQUEST -> {
                     final int m = OrderCommandFrame.readSymbol(buffer, index) & meMask;
@@ -924,46 +914,39 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
         private final int shardId;
         private final int meMask;
-        private final long r1Mask;
         private final MatchingEngineRouter mer;
+        private final OrderCommand[] orderCommands;
+        private final int orderCommandsMask;
         private final ObjectColumn<CommandResultCode>[] r1ResultCodes;
         private final ObjectColumn<CommandResultCode> meResult;
         private final ObjectColumn<MatcherTradeEvent> meEv;
         private final ObjectColumn<L2MarketData> meMd;
         private final LongColumn mePr;
         private final LongColumn meResBid;
-        private final LongColumn meTakerFee;
-        private final LongColumn meMakerFee;
-        private final IntColumn meAct;
 
         private final OrderCommand meCmd = new StageCommand();
 
         MatchingEngineHandler(final int shardId,
                               final int meMask,
-                              final long r1Mask,
                               final MatchingEngineRouter mer,
+                              final OrderCommand[] orderCommands,
                               final ObjectColumn<CommandResultCode>[] r1ResultCodes,
                               final ObjectColumn<CommandResultCode> meResult,
                               final ObjectColumn<MatcherTradeEvent> meEv,
                               final ObjectColumn<L2MarketData> meMd,
                               final LongColumn mePr,
-                              final LongColumn meResBid,
-                              final LongColumn meTakerFee,
-                              final LongColumn meMakerFee,
-                              final IntColumn meAct) {
+                              final LongColumn meResBid) {
             this.shardId = shardId;
             this.meMask = meMask;
-            this.r1Mask = r1Mask;
             this.mer = mer;
+            this.orderCommands = orderCommands;
+            this.orderCommandsMask = orderCommands.length - 1;
             this.r1ResultCodes = r1ResultCodes;
             this.meResult = meResult;
             this.meEv = meEv;
             this.meMd = meMd;
             this.mePr = mePr;
             this.meResBid = meResBid;
-            this.meTakerFee = meTakerFee;
-            this.meMakerFee = meMakerFee;
-            this.meAct = meAct;
         }
 
         @Override
@@ -977,31 +960,11 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                                   final long frameOrdinal) {
             final OrderCommandType cmdType = OrderCommandFrame.readCommandType(buffer, index);
             switch (cmdType) {
-                case PLACE_ORDER -> {
-                    if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) != shardId) {
-                        return;
+                case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
+                    // decoded by R1 (with its risk check result for PLACE); results stay in the command for R2 and E
+                    if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) == shardId) {
+                        mer.processOrder(frameOrdinal, orderCommands[(int) frameOrdinal & orderCommandsMask]);
                     }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
-                    final int r1Shard = r1Mask == 0L ? 0 : RiskEngine.uidShard(meCmd.uidHi, meCmd.uidLo, r1Mask);
-                    meCmd.resultCode = r1ResultCodes[r1Shard].get(frameOrdinal);
-                    mer.processOrder(frameOrdinal, meCmd);
-                    meResult.set(frameOrdinal, meCmd.resultCode);
-                    meEv.set(frameOrdinal, meCmd.matcherEvent);
-                    meMd.set(frameOrdinal, meCmd.marketData);
-                }
-                case CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
-                    if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) != shardId) {
-                        return;
-                    }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
-                    mer.processOrder(frameOrdinal, meCmd);
-                    meResult.set(frameOrdinal, meCmd.resultCode);
-                    meEv.set(frameOrdinal, meCmd.matcherEvent);
-                    meMd.set(frameOrdinal, meCmd.marketData);
-                    meAct.set(frameOrdinal, meCmd.action == null ? -1 : meCmd.action.getCode());
-                    meResBid.set(frameOrdinal, meCmd.reserveBidPrice);
-                    meTakerFee.set(frameOrdinal, meCmd.orderTakerFee);
-                    meMakerFee.set(frameOrdinal, meCmd.orderMakerFee);
                 }
                 case ORDER_BOOK_REQUEST -> {
                     if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) != shardId) {
@@ -1061,6 +1024,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         private final ResultsHandler resultsHandler;
         private final long r1Mask;
         private final int meMask;
+        private final OrderCommand[] orderCommands;
+        private final int orderCommandsMask;
         private final ObjectColumn<CommandResultCode>[] r1ResultCodes;
         private final ObjectColumn<MatcherTradeEvent>[] r1BinaryEvents;
         private final ObjectColumn<CommandResultCode>[] meResultCodes;
@@ -1068,28 +1033,25 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         private final ObjectColumn<L2MarketData>[] meMarketData;
         private final LongColumn[] mePrice;
         private final LongColumn[] meReserveBidPrice;
-        private final LongColumn[] meOrderTakerFee;
-        private final LongColumn[] meOrderMakerFee;
-        private final IntColumn[] meAction;
 
         private final OrderCommand eCmd = new StageCommand();
 
         ResultsStageHandler(final ObjLongConsumer<OrderCommand> resultsConsumer,
                             final long r1Mask,
                             final int meMask,
+                            final OrderCommand[] orderCommands,
                             final ObjectColumn<CommandResultCode>[] r1ResultCodes,
                             final ObjectColumn<MatcherTradeEvent>[] r1BinaryEvents,
                             final ObjectColumn<CommandResultCode>[] meResultCodes,
                             final ObjectColumn<MatcherTradeEvent>[] meEvents,
                             final ObjectColumn<L2MarketData>[] meMarketData,
                             final LongColumn[] mePrice,
-                            final LongColumn[] meReserveBidPrice,
-                            final LongColumn[] meOrderTakerFee,
-                            final LongColumn[] meOrderMakerFee,
-                            final IntColumn[] meAction) {
+                            final LongColumn[] meReserveBidPrice) {
             this.resultsHandler = new ResultsHandler(resultsConsumer);
             this.r1Mask = r1Mask;
             this.meMask = meMask;
+            this.orderCommands = orderCommands;
+            this.orderCommandsMask = orderCommands.length - 1;
             this.r1ResultCodes = r1ResultCodes;
             this.r1BinaryEvents = r1BinaryEvents;
             this.meResultCodes = meResultCodes;
@@ -1097,9 +1059,6 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             this.meMarketData = meMarketData;
             this.mePrice = mePrice;
             this.meReserveBidPrice = meReserveBidPrice;
-            this.meOrderTakerFee = meOrderTakerFee;
-            this.meOrderMakerFee = meOrderMakerFee;
-            this.meAction = meAction;
         }
 
         @Override
@@ -1111,25 +1070,28 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                                   final long correlationId,
                                   final byte msgType,
                                   final long frameOrdinal) {
+            final OrderCommand cmd = switch (OrderCommandFrame.readCommandType(buffer, index)) {
+                // R2 shards read the same command concurrently
+                case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER ->
+                        orderCommands[(int) frameOrdinal & orderCommandsMask];
+                default -> decodeWithResults(buffer, index, timestamp, correlationId, frameOrdinal);
+            };
+
+            resultsHandler.onEvent(cmd, frameOrdinal, false);
+            final ExchangeApi currentApi = api;
+            if (currentApi != null) {
+                currentApi.processResult(frameOrdinal, cmd);
+            }
+            IExchangePipeline.releaseLargeResponse(cmd);
+        }
+
+        private OrderCommand decodeWithResults(final Ring buffer,
+                                               final int index,
+                                               final long timestamp,
+                                               final long correlationId,
+                                               final long frameOrdinal) {
             OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, eCmd);
             switch (eCmd.command) {
-                case PLACE_ORDER -> {
-                    final int m = eCmd.symbol & meMask;
-                    eCmd.resultCode = meResultCodes[m].get(frameOrdinal);
-                    eCmd.matcherEvent = meEvents[m].get(frameOrdinal);
-                    eCmd.marketData = meMarketData[m].get(frameOrdinal);
-                }
-                case CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
-                    final int m = eCmd.symbol & meMask;
-                    eCmd.resultCode = meResultCodes[m].get(frameOrdinal);
-                    eCmd.matcherEvent = meEvents[m].get(frameOrdinal);
-                    eCmd.marketData = meMarketData[m].get(frameOrdinal);
-                    final int actionCode = meAction[m].get(frameOrdinal);
-                    eCmd.action = actionCode < 0 ? null : OrderAction.of((byte) actionCode);
-                    eCmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
-                    eCmd.orderTakerFee = meOrderTakerFee[m].get(frameOrdinal);
-                    eCmd.orderMakerFee = meOrderMakerFee[m].get(frameOrdinal);
-                }
                 case ORDER_BOOK_REQUEST -> {
                     final int m = eCmd.symbol & meMask;
                     eCmd.resultCode = meResultCodes[m].get(frameOrdinal);
@@ -1167,13 +1129,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     // leave NEW
                 }
             }
-
-            resultsHandler.onEvent(eCmd, frameOrdinal, false);
-            final ExchangeApi currentApi = api;
-            if (currentApi != null) {
-                currentApi.processResult(frameOrdinal, eCmd);
-            }
-            IExchangePipeline.releaseLargeResponse(eCmd);
+            return eCmd;
         }
     }
 }

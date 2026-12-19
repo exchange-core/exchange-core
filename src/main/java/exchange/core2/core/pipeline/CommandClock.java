@@ -23,12 +23,22 @@ import java.util.function.LongSupplier;
 
 abstract class CommandClockFields extends LhsPad {
     final LongSupplier epochNanoClock;
+    // the clock is System.nanoTime() plus this offset (an OffsetEpochNanoClock), so a caller's nanoTime() reading serves
+    final boolean nanoTimeBased;
+    final long nanoTimeOffsetNs;
 
     // written by the ordering thread on every command
     long lastTimestampNs = 0L;
 
     CommandClockFields(final LongSupplier epochNanoClock) {
         this.epochNanoClock = Objects.requireNonNull(epochNanoClock, "epochNanoClock");
+        if (epochNanoClock instanceof CommandClock.OffsetEpochNanoClock offsetClock) {
+            this.nanoTimeBased = true;
+            this.nanoTimeOffsetNs = offsetClock.offsetNs;
+        } else {
+            this.nanoTimeBased = false;
+            this.nanoTimeOffsetNs = 0L;
+        }
     }
 }
 
@@ -64,6 +74,18 @@ public final class CommandClock extends CommandClockFields {
      */
     public long read() {
         return epochNanoClock.getAsLong();
+    }
+
+    /**
+     * Reads the clock where the caller has just read {@link System#nanoTime()}. For an {@link #offsetEpochNanoClock()}
+     * (the default) it adds the offset to that reading and reads nothing: a {@code nanoTime()} call costs about 18 ns,
+     * which is a fifth of the publisher's time per command. Other clocks are read as by {@link #read()}.
+     *
+     * @param nanoTimeNs a value of {@link System#nanoTime()} taken before this command
+     * @return clock value, nanoseconds since the Unix epoch
+     */
+    public long read(final long nanoTimeNs) {
+        return nanoTimeBased ? nanoTimeNs + nanoTimeOffsetNs : epochNanoClock.getAsLong();
     }
 
     /**
@@ -112,7 +134,22 @@ public final class CommandClock extends CommandClockFields {
                 offsetNs = epochNs - (before + (windowNs >> 1));
             }
         }
-        final long offset = offsetNs;
-        return () -> System.nanoTime() + offset;
+        return new OffsetEpochNanoClock(offsetNs);
+    }
+
+    /**
+     * {@link System#nanoTime()} plus a fixed offset; {@link #read(long)} recognizes it.
+     */
+    static final class OffsetEpochNanoClock implements LongSupplier {
+        final long offsetNs;
+
+        OffsetEpochNanoClock(final long offsetNs) {
+            this.offsetNs = offsetNs;
+        }
+
+        @Override
+        public long getAsLong() {
+            return System.nanoTime() + offsetNs;
+        }
     }
 }

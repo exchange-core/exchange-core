@@ -49,6 +49,7 @@ import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.InitialStateConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.PipelineType;
+import exchange.core2.core.common.config.PublisherThreads;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.orderbook.IOrderBook;
 import exchange.core2.core.orderbook.OrderBookDirectImpl;
@@ -372,6 +373,7 @@ class RevelatorPipelineIntegrationTest {
     void concurrentMultiThreadedPublishersOnRevelator() throws Exception {
         final PerformanceConfiguration perfCfg = PerformanceConfiguration.baseBuilder()
                 .pipelineType(PipelineType.REVELATOR)
+                .publisherThreads(PublisherThreads.MANY)
                 .ringBufferSize(1024)
                 .msgsInGroupLimit(32)
                 .matchingEnginesNum(2)
