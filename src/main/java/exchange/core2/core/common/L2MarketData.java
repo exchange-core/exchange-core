@@ -36,9 +36,16 @@ public final class L2MarketData {
     public long[] bidVolumes;
     public long[] bidOrders;
 
-    // when published
+    /**
+     * Exchange time of the command that produced this snapshot, epoch nanoseconds.
+     */
     public long timestamp;
-    public long referenceSeq;
+
+    /**
+     * Sequence of the command that produced this snapshot, inclusive: only changes with a greater sequence apply on top.
+     * Shared by all symbols, so gaps are normal. Starts over when the exchange restarts. {@code -1} if unknown.
+     */
+    public long referenceSeq = -1L;
 
 //    public long totalVolumeAsk;
 //    public long totalVolumeBid;

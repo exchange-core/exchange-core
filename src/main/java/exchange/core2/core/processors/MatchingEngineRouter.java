@@ -181,7 +181,7 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
                 || command == OrderCommandType.ORDER_BOOK_REQUEST) {
             // process specific symbol group only
             if (symbolForThisHandler(cmd.symbol)) {
-                processMatchingCommand(cmd);
+                processMatchingCommand(seq, cmd);
             }
         } else if (command == OrderCommandType.BINARY_DATA_QUERY || command == OrderCommandType.BINARY_DATA_COMMAND) {
 
@@ -283,7 +283,7 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
         }
     }
 
-    private void processMatchingCommand(final OrderCommand cmd) {
+    private void processMatchingCommand(final long seq, final OrderCommand cmd) {
 
         final IOrderBook orderBook = orderBooks.get(cmd.symbol);
         if (orderBook == null) {
@@ -299,6 +299,11 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
                     && cmd.resultCode == CommandResultCode.SUCCESS) {
 
                 cmd.marketData = orderBook.getL2MarketDataSnapshot(cfgL2RefreshDepth);
+            }
+
+            if (cmd.marketData != null) {
+                cmd.marketData.timestamp = cmd.timestamp;
+                cmd.marketData.referenceSeq = seq;
             }
         }
     }
