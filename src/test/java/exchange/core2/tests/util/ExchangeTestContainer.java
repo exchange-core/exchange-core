@@ -29,6 +29,7 @@ import exchange.core2.core.common.api.reports.*;
 import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.config.*;
+import exchange.core2.core.pipeline.OrderCommandFrame;
 import org.eclipse.collections.impl.map.mutable.primitive.IntLongHashMap;
 import org.hamcrest.core.Is;
 import org.slf4j.Logger;
@@ -63,6 +64,10 @@ public final class ExchangeTestContainer implements AutoCloseable {
 
     private ObjLongConsumer<OrderCommand> consumer = (cmd, seq) -> {
     };
+
+    // benchmarkMtpsEncoded: the encoded orders of the last list
+    private List<ApiCommand> encodedBenchmarkSource;
+    private long[] encodedBenchmark;
 
     public static final Consumer<OrderCommand> CHECK_SUCCESS = cmd -> assertEquals(CommandResultCode.SUCCESS, cmd.resultCode);
 
@@ -102,6 +107,7 @@ public final class ExchangeTestContainer implements AutoCloseable {
                                     .seed(seed)
                                     .preFillMode(parameters.preFillMode)
                                     .avalancheIOC(parameters.avalancheIOC)
+                                    .uniformSymbols(parameters.uniformSymbols)
                                     .build()));
 
             return TestDataFutures.builder()
@@ -125,6 +131,7 @@ public final class ExchangeTestContainer implements AutoCloseable {
                                 .seed(seed)
                                 .preFillMode(parameters.preFillMode)
                                 .avalancheIOC(parameters.avalancheIOC)
+                                .uniformSymbols(parameters.uniformSymbols)
                                 .build()));
 
         return TestDataFutures.builder()
@@ -651,6 +658,33 @@ public final class ExchangeTestContainer implements AutoCloseable {
     public float benchmarkMtps(final List<ApiCommand> apiCommandsBenchmark) {
         final long tStart = System.currentTimeMillis();
         getApi().submitCommandsSync(apiCommandsBenchmark);
+        final long tDuration = System.currentTimeMillis() - tStart;
+        return apiCommandsBenchmark.size() / (float) tDuration / 1000.0f;
+    }
+
+    /**
+     * Submits all commands but the last as encoded orders, {@code batch} per {@link ExchangeApi#submitEncodedOrders}
+     * call, and the last one as an object to wait for all of them. The orders are encoded before the measurement, once
+     * for the same list.
+     *
+     * @param apiCommandsBenchmark benchmark commands
+     * @param batch                orders per call
+     * @return throughput, millions of commands per second
+     */
+    public float benchmarkMtpsEncoded(final List<ApiCommand> apiCommandsBenchmark, final int batch) {
+        final int orders = apiCommandsBenchmark.size() - 1;
+        if (encodedBenchmarkSource != apiCommandsBenchmark) {
+            encodedBenchmark = ExchangeApi.encodeOrders(apiCommandsBenchmark.subList(0, orders));
+            encodedBenchmarkSource = apiCommandsBenchmark;
+            log.info("Orders are submitted encoded, {} per call", batch);
+        }
+        final long[] encoded = encodedBenchmark;
+        final ExchangeApi exchangeApi = getApi();
+        final long tStart = System.currentTimeMillis();
+        for (int i = 0; i < orders; i += batch) {
+            exchangeApi.submitEncodedOrders(encoded, i * OrderCommandFrame.PAYLOAD_LONGS, Math.min(batch, orders - i));
+        }
+        exchangeApi.submitCommandAsync(apiCommandsBenchmark.getLast()).join();
         final long tDuration = System.currentTimeMillis() - tStart;
         return apiCommandsBenchmark.size() / (float) tDuration / 1000.0f;
     }

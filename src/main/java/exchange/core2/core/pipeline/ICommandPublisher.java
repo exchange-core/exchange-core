@@ -70,6 +70,26 @@ public interface ICommandPublisher {
      */
     void publishBatch(int count, BatchTranslator translator, LongLongConsumer beforePublish);
 
+    /**
+     * Publishes {@code count} encoded orders (place, move, cancel or reduce) as a batch with contiguous sequences.
+     * Each order takes {@link OrderCommandFrame#PAYLOAD_LONGS} longs in the format of {@link OrderCommandFrame}; the
+     * pipeline assigns time, events group and service flags, the service flags bits of a frame are ignored.
+     * Nothing is published if an argument is invalid. The caller may reuse {@code frames} after this method returns.
+     * <p>
+     * The default implementation decodes the frames into commands of {@link #publishBatch}.
+     *
+     * @param frames encoded orders
+     * @param offset index of the first long of the first order
+     * @param count  number of orders, from 1 to {@link #getBufferSize()}
+     * @throws IllegalArgumentException  if {@code count} is outside {@code 1..getBufferSize()} or a frame is not an
+     *                                   order
+     * @throws IndexOutOfBoundsException if the orders do not fit into {@code frames}
+     */
+    default void publishEncodedOrders(final long[] frames, final int offset, final int count) {
+        OrderCommandFrame.checkEncodedOrders(frames, offset, count, getBufferSize());
+        publishBatch(count, (cmd, seq, i) -> OrderCommandFrame.decode(frames, offset + i * OrderCommandFrame.PAYLOAD_LONGS, cmd), null);
+    }
+
     @FunctionalInterface
     interface BatchTranslator {
         void translate(OrderCommand cmd, long seq, int index);

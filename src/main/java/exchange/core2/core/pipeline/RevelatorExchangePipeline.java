@@ -436,36 +436,97 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             ensureAccepting();
             if (publishLock.holdCount() > 1) {
                 stageNested(count, translator, beforePublish);
-                return;
-            }
-            final long lowSeq = nextCommandSeq;
-            final long endSeq = lowSeq + count;
-            nextCommandSeq = endSeq;
-            boolean writing = false;
-            try {
-                if (beforePublish != null) {
-                    beforePublish.accept(lowSeq, endSeq - 1);
-                }
-                final long nowNs = System.nanoTime();
-                final long clockNs = commandClock.read(nowNs);
-                long lastEnd = -1L;
-                for (int i = 0; i < count; i++) {
-                    final long seq = lowSeq + i;
-                    stagingCmd.resetForReuse();
-                    translator.translate(stagingCmd, seq, i);
-                    writing = true;
-                    lastEnd = appendFrame(stagingCmd, nowNs, clockNs);
-                }
-                revelator.publish(lastEnd);
-                if (deferredCommands != null) {
-                    publishDeferred();
-                }
-            } catch (final Throwable ex) {
-                cancelPublication(lowSeq, endSeq, writing, ex);
-                throw ex;
+            } else {
+                publishBatchLocked(count, translator, beforePublish);
             }
         } finally {
             publishLock.unlock();
+        }
+    }
+
+    private void publishBatchLocked(final int count,
+                                    final BatchTranslator translator,
+                                    final LongLongConsumer beforePublish) {
+        final long lowSeq = nextCommandSeq;
+        final long endSeq = lowSeq + count;
+        nextCommandSeq = endSeq;
+        boolean writing = false;
+        try {
+            if (beforePublish != null) {
+                beforePublish.accept(lowSeq, endSeq - 1);
+            }
+            final long nowNs = System.nanoTime();
+            final long clockNs = commandClock.read(nowNs);
+            long lastEnd = -1L;
+            for (int i = 0; i < count; i++) {
+                final long seq = lowSeq + i;
+                stagingCmd.resetForReuse();
+                translator.translate(stagingCmd, seq, i);
+                writing = true;
+                lastEnd = appendFrame(stagingCmd, nowNs, clockNs);
+            }
+            revelator.publish(lastEnd);
+            if (deferredCommands != null) {
+                publishDeferred();
+            }
+        } catch (final Throwable ex) {
+            cancelPublication(lowSeq, endSeq, writing, ex);
+            throw ex;
+        }
+    }
+
+    /**
+     * Copies the encoded orders into the ring as they are: the first long gets the service flags, the frame header the
+     * time and the events group. No {@link OrderCommand} is filled or encoded.
+     */
+    @Override
+    public void publishEncodedOrders(final long[] frames, final int offset, final int count) {
+        OrderCommandFrame.checkEncodedOrders(frames, offset, count, logicalRingBufferSize);
+        publishLock.lock();
+        try {
+            ensureAccepting();
+            if (publishLock.holdCount() > 1) {
+                stageNested(count, decoder(frames, offset), null);
+            } else if (!commandGrouper.isGroupingEnabled()) {
+                // a journal is replayed: commands keep their own groups, an encoded order has none
+                publishBatchLocked(count, decoder(frames, offset), null);
+            } else {
+                copyEncodedOrders(frames, offset, count);
+            }
+        } finally {
+            publishLock.unlock();
+        }
+    }
+
+    private static BatchTranslator decoder(final long[] frames, final int offset) {
+        return (cmd, seq, i) -> OrderCommandFrame.decode(frames, offset + i * OrderCommandFrame.PAYLOAD_LONGS, cmd);
+    }
+
+    private void copyEncodedOrders(final long[] frames, final int offset, final int count) {
+        final long lowSeq = nextCommandSeq;
+        final long endSeq = lowSeq + count;
+        nextCommandSeq = endSeq;
+        try {
+            final long nowNs = System.nanoTime();
+            final long clockNs = commandClock.read(nowNs);
+            // the grouper reads only the command type of an order
+            final OrderCommand cmd = stagingCmd;
+            long lastEnd = -1L;
+            for (int i = 0, src = offset; i < count; i++, src += OrderCommandFrame.PAYLOAD_LONGS) {
+                final long meta = frames[src];
+                cmd.command = OrderCommandFrame.commandType(meta);
+                commandGrouper.group(cmd, nowNs);
+                commandClock.stamp(cmd, clockNs, true);
+                final long payload = revelator.claimSingleMessage(
+                        OrderCommandFrame.PAYLOAD_LONGS, cmd.timestamp, cmd.eventsGroup, OrderCommandFrame.MSG_TYPE);
+                revelator.writeLongData(payload, 0, OrderCommandFrame.withServiceFlags(meta, cmd.serviceFlags));
+                revelator.writeLongData(payload, 1, frames, src + 1, OrderCommandFrame.PAYLOAD_LONGS - 1);
+                lastEnd = payload + OrderCommandFrame.PAYLOAD_LONGS;
+            }
+            revelator.publish(lastEnd);
+        } catch (final Throwable ex) {
+            cancelPublication(lowSeq, endSeq, true, ex);
+            throw ex;
         }
     }
 

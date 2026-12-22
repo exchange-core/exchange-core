@@ -31,6 +31,7 @@ import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.orderbook.OrderBookEventsHelper;
 import exchange.core2.core.pipeline.DisruptorCommandPublisher;
 import exchange.core2.core.pipeline.ICommandPublisher;
+import exchange.core2.core.pipeline.OrderCommandFrame;
 import exchange.core2.core.processors.BinaryCommandsProcessor;
 import exchange.core2.core.utils.SerializationUtils;
 import net.jpountz.lz4.LZ4Compressor;
@@ -240,6 +241,47 @@ public final class ExchangeApi {
 
         stream.forEach(this::submitCommand);
         submitCommandAsync(ApiNop.builder().build()).join();
+    }
+
+    /**
+     * Encodes orders into the format of {@link #submitEncodedOrders}, {@link OrderCommandFrame#PAYLOAD_LONGS} longs
+     * per order.
+     *
+     * @param orders place, move, cancel or reduce commands
+     * @return encoded orders, in the order of {@code orders}
+     * @throws IllegalArgumentException if a command is not an order
+     */
+    public static long[] encodeOrders(final List<? extends ApiCommand> orders) {
+        final long[] frames = new long[Math.multiplyExact(orders.size(), OrderCommandFrame.PAYLOAD_LONGS)];
+        final OrderCommand cmd = new OrderCommand();
+        int offset = 0;
+        for (final ApiCommand order : orders) {
+            cmd.resetForReuse();
+            switch (order) {
+                case ApiPlaceOrder place -> NEW_ORDER_TRANSLATOR.accept(cmd, place);
+                case ApiMoveOrder move -> MOVE_ORDER_TRANSLATOR.accept(cmd, move);
+                case ApiCancelOrder cancel -> CANCEL_ORDER_TRANSLATOR.accept(cmd, cancel);
+                case ApiReduceOrder reduce -> REDUCE_ORDER_TRANSLATOR.accept(cmd, reduce);
+                default -> throw new IllegalArgumentException("Not an order: " + order.getClass().getSimpleName());
+            }
+            OrderCommandFrame.encode(cmd, frames, offset);
+            offset += OrderCommandFrame.PAYLOAD_LONGS;
+        }
+        return frames;
+    }
+
+    /**
+     * Submits encoded orders (place, move, cancel or reduce) without waiting for their results, as
+     * {@link #submitCommand} does. This is the cheapest way into the pipeline for a writer that has orders in binary
+     * form (a gateway, an FPGA): the Revelator pipeline copies the frames into its ring without decoding them.
+     *
+     * @param frames orders in the format of {@link OrderCommandFrame}, see {@link #encodeOrders}
+     * @param offset index of the first long of the first order
+     * @param count  number of orders, from 1 to the ring size
+     * @see ICommandPublisher#publishEncodedOrders
+     */
+    public void submitEncodedOrders(final long[] frames, final int offset, final int count) {
+        publisher.publishEncodedOrders(frames, offset, count);
     }
 
     private <T extends ApiCommand> CompletableFuture<CommandResultCode> submitCommandAsync(BiConsumer<OrderCommand, T> translator, final T apiCommand) {

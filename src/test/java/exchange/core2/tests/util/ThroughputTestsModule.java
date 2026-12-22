@@ -18,6 +18,7 @@ package exchange.core2.tests.util;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.common.config.InitialStateConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.SerializationConfiguration;
@@ -33,16 +34,37 @@ public class ThroughputTestsModule {
     private static final boolean VERIFY_EVERY_ITERATION =
             Boolean.parseBoolean(System.getProperty("perf.verify.everyIteration", "true"));
 
+    /**
+     * Orders per {@link ExchangeApi#submitEncodedOrders} call. When positive, the benchmark orders are encoded once
+     * before the measurement and submitted as frames, as a gateway or an FPGA would do; 0 submits the
+     * {@code ApiCommand} objects one by one.
+     */
+    private static final int ENCODED_BATCH = Integer.getInteger("perf.throughput.encodedBatch", 0);
+
     public static void throughputTestImpl(final PerformanceConfiguration performanceCfg,
                                           final TestDataParameters testDataParameters,
                                           final InitialStateConfiguration initialStateCfg,
                                           final SerializationConfiguration serializationCfg,
                                           final int iterations) {
+        throughputTestImpl(performanceCfg, testDataParameters, initialStateCfg, serializationCfg, iterations, ENCODED_BATCH);
+    }
+
+    /**
+     * @param encodedBatch orders per {@link ExchangeApi#submitEncodedOrders} call, 0 submits {@code ApiCommand} objects
+     */
+    public static void throughputTestImpl(final PerformanceConfiguration performanceCfg,
+                                          final TestDataParameters testDataParameters,
+                                          final InitialStateConfiguration initialStateCfg,
+                                          final SerializationConfiguration serializationCfg,
+                                          final int iterations,
+                                          final int encodedBatch) {
 
         final ExchangeTestContainer.TestDataFutures testDataFutures = ExchangeTestContainer.prepareTestDataAsync(testDataParameters, 1);
 
         try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceCfg, initialStateCfg, serializationCfg)) {
 
+            // Look the benchmark list up after System.gc(), every iteration: holding it in a local variable of the test
+            // thread made the object path 9% slower on AWS m8azn (likely the heap layout of the commands after the GC).
             final float avgMt = container.executeTestingThread(
                     () -> (float) IntStream.range(0, iterations)
                             .mapToObj(j -> {
@@ -53,7 +75,9 @@ public class ThroughputTestsModule {
                                     System.gc();
                                 }
 
-                                final float perfMt = container.benchmarkMtps(testDataFutures.getGenResult().join().apiCommandsBenchmark.join());
+                                final float perfMt = encodedBatch > 0
+                                        ? container.benchmarkMtpsEncoded(testDataFutures.getGenResult().join().apiCommandsBenchmark.join(), encodedBatch)
+                                        : container.benchmarkMtps(testDataFutures.getGenResult().join().apiCommandsBenchmark.join());
                                 log.info("{}. {} MT/s", j, String.format("%.3f", perfMt));
 
                                 if (VERIFY_EVERY_ITERATION || j == 0 || j == iterations - 1) {

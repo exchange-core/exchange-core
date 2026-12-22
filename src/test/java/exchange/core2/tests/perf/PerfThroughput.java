@@ -47,6 +47,32 @@ public final class PerfThroughput {
                 50);
     }
 
+    /**
+     * Margin throughput with two symbols of equal load, one per matching engine shard: the peak of the pipeline when
+     * one matching engine is the limit of {@link #testThroughputMargin()}.
+     * - 1K users with 2K currency accounts
+     * - 1K limit orders targeted for prefill
+     * - 3M benchmark commands per iteration, 50 iterations
+     * - 1 RE / 2 ME
+     * With {@code -Dperf.throughput.encodedBatch=N} the orders are submitted encoded, N per call.
+     */
+    @Test
+    public void testThroughputMarginTwoSymbols() {
+        ThroughputTestsModule.throughputTestImpl(
+                PerformanceConfiguration.throughputPerformanceBuilder()
+                        .ringBufferSize(16 * 1024)
+                        .matchingEnginesNum(2)
+                        .riskEnginesNum(1)
+                        .build(),
+                TestDataParameters.singlePairMarginBuilder()
+                        .numSymbols(2)
+                        .uniformSymbols(true)
+                        .build(),
+                InitialStateConfiguration.CLEAN_TEST,
+                SerializationConfiguration.DEFAULT,
+                50);
+    }
+
     @Test
     public void testThroughputExchange() {
         ThroughputTestsModule.throughputTestImpl(
