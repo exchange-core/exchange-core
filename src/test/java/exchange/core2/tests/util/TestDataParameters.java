@@ -27,6 +27,8 @@ public class TestDataParameters {
     public final ExchangeTestContainer.AllowedSymbolTypes allowedSymbolTypes;
     public final TestOrdersGeneratorConfig.PreFillMode preFillMode;
     public final boolean avalancheIOC;
+    // equal command and order book shares per symbol instead of the Pareto weights
+    public final boolean uniformSymbols;
 
     public static TestDataParametersBuilder singlePairMarginBuilder() {
         return TestDataParameters.builder()
@@ -109,7 +111,8 @@ public class TestDataParameters {
             int numSymbols,
             ExchangeTestContainer.AllowedSymbolTypes allowedSymbolTypes,
             TestOrdersGeneratorConfig.PreFillMode preFillMode,
-            boolean avalancheIOC) {
+            boolean avalancheIOC,
+            boolean uniformSymbols) {
         this.totalTransactionsNumber = totalTransactionsNumber;
         this.targetOrderBookOrdersTotal = targetOrderBookOrdersTotal;
         this.numAccounts = numAccounts;
@@ -118,6 +121,7 @@ public class TestDataParameters {
         this.allowedSymbolTypes = allowedSymbolTypes;
         this.preFillMode = preFillMode;
         this.avalancheIOC = avalancheIOC;
+        this.uniformSymbols = uniformSymbols;
     }
 
     public static TestDataParametersBuilder builder() {
@@ -156,6 +160,10 @@ public class TestDataParameters {
         return this.avalancheIOC;
     }
 
+    public boolean isUniformSymbols() {
+        return this.uniformSymbols;
+    }
+
     @Override
     public boolean equals(Object o) {
         if (this == o) {
@@ -168,6 +176,7 @@ public class TestDataParameters {
                 && this.getNumAccounts() == other.getNumAccounts()
                 && this.getNumSymbols() == other.getNumSymbols()
                 && this.isAvalancheIOC() == other.isAvalancheIOC()
+                && this.isUniformSymbols() == other.isUniformSymbols()
                 && Objects.equals(this.getCurrenciesAllowed(), other.getCurrenciesAllowed())
                 && Objects.equals(this.getAllowedSymbolTypes(), other.getAllowedSymbolTypes())
                 && Objects.equals(this.getPreFillMode(), other.getPreFillMode());
@@ -186,6 +195,7 @@ public class TestDataParameters {
         result = result * prime + this.getNumAccounts();
         result = result * prime + this.getNumSymbols();
         result = result * prime + (this.isAvalancheIOC() ? 79 : 97);
+        result = result * prime + (this.isUniformSymbols() ? 79 : 97);
         var currenciesAllowed = this.getCurrenciesAllowed();
         result = result * prime + (currenciesAllowed == null ? 43 : currenciesAllowed.hashCode());
         var allowedSymbolTypes = this.getAllowedSymbolTypes();
@@ -204,7 +214,8 @@ public class TestDataParameters {
                 + ", numSymbols=" + this.getNumSymbols()
                 + ", allowedSymbolTypes=" + this.getAllowedSymbolTypes()
                 + ", preFillMode=" + this.getPreFillMode()
-                + ", avalancheIOC=" + this.isAvalancheIOC() + ")";
+                + ", avalancheIOC=" + this.isAvalancheIOC()
+                + ", uniformSymbols=" + this.isUniformSymbols() + ")";
     }
 
     public static class TestDataParametersBuilder {
@@ -216,6 +227,7 @@ public class TestDataParameters {
         private ExchangeTestContainer.AllowedSymbolTypes allowedSymbolTypes;
         private TestOrdersGeneratorConfig.PreFillMode preFillMode;
         private boolean avalancheIOC;
+        private boolean uniformSymbols;
 
         TestDataParametersBuilder() {
         }
@@ -260,6 +272,11 @@ public class TestDataParameters {
             return this;
         }
 
+        public TestDataParametersBuilder uniformSymbols(boolean uniformSymbols) {
+            this.uniformSymbols = uniformSymbols;
+            return this;
+        }
+
         public TestDataParameters build() {
             return new TestDataParameters(
                     this.totalTransactionsNumber,
@@ -269,7 +286,8 @@ public class TestDataParameters {
                     this.numSymbols,
                     this.allowedSymbolTypes,
                     this.preFillMode,
-                    this.avalancheIOC);
+                    this.avalancheIOC,
+                    this.uniformSymbols);
         }
 
         @Override
@@ -281,7 +299,8 @@ public class TestDataParameters {
                     + ", numSymbols=" + this.numSymbols
                     + ", allowedSymbolTypes=" + this.allowedSymbolTypes
                     + ", preFillMode=" + this.preFillMode
-                    + ", avalancheIOC=" + this.avalancheIOC + ")";
+                    + ", avalancheIOC=" + this.avalancheIOC
+                    + ", uniformSymbols=" + this.uniformSymbols + ")";
         }
     }
 }

@@ -31,6 +31,7 @@ public class TestOrdersGeneratorConfig {
     final int seed;
     final boolean avalancheIOC;
     final PreFillMode preFillMode;
+    final boolean uniformSymbols;
 
     public enum PreFillMode {
 
@@ -65,6 +66,20 @@ public class TestOrdersGeneratorConfig {
             int seed,
             boolean avalancheIOC,
             PreFillMode preFillMode) {
+        this(coreSymbolSpecifications, totalTransactionsNumber, usersAccounts, compactUsersAccounts, targetOrderBookOrdersTotal,
+                seed, avalancheIOC, preFillMode, false);
+    }
+
+    public TestOrdersGeneratorConfig(
+            List<CoreSymbolSpecification> coreSymbolSpecifications,
+            int totalTransactionsNumber,
+            List<BitSet> usersAccounts,
+            UserCurrencyAccountsGenerator.CompactUserAccounts compactUsersAccounts,
+            int targetOrderBookOrdersTotal,
+            int seed,
+            boolean avalancheIOC,
+            PreFillMode preFillMode,
+            boolean uniformSymbols) {
         this.coreSymbolSpecifications = coreSymbolSpecifications;
         this.totalTransactionsNumber = totalTransactionsNumber;
         this.usersAccounts = usersAccounts;
@@ -73,6 +88,7 @@ public class TestOrdersGeneratorConfig {
         this.seed = seed;
         this.avalancheIOC = avalancheIOC;
         this.preFillMode = preFillMode;
+        this.uniformSymbols = uniformSymbols;
     }
 
     public static TestOrdersGeneratorConfigBuilder builder() {
@@ -111,6 +127,10 @@ public class TestOrdersGeneratorConfig {
         return this.preFillMode;
     }
 
+    public boolean isUniformSymbols() {
+        return this.uniformSymbols;
+    }
+
     public static class TestOrdersGeneratorConfigBuilder {
         private List<CoreSymbolSpecification> coreSymbolSpecifications;
         private int totalTransactionsNumber;
@@ -120,6 +140,7 @@ public class TestOrdersGeneratorConfig {
         private int seed;
         private boolean avalancheIOC;
         private PreFillMode preFillMode;
+        private boolean uniformSymbols;
 
         TestOrdersGeneratorConfigBuilder() {
         }
@@ -164,6 +185,11 @@ public class TestOrdersGeneratorConfig {
             return this;
         }
 
+        public TestOrdersGeneratorConfigBuilder uniformSymbols(boolean uniformSymbols) {
+            this.uniformSymbols = uniformSymbols;
+            return this;
+        }
+
         public TestOrdersGeneratorConfig build() {
             return new TestOrdersGeneratorConfig(
                     this.coreSymbolSpecifications,
@@ -173,7 +199,8 @@ public class TestOrdersGeneratorConfig {
                     this.targetOrderBookOrdersTotal,
                     this.seed,
                     this.avalancheIOC,
-                    this.preFillMode);
+                    this.preFillMode,
+                    this.uniformSymbols);
         }
 
         @Override
@@ -184,7 +211,8 @@ public class TestOrdersGeneratorConfig {
                     + ", targetOrderBookOrdersTotal=" + this.targetOrderBookOrdersTotal
                     + ", seed=" + this.seed
                     + ", avalancheIOC=" + this.avalancheIOC
-                    + ", preFillMode=" + this.preFillMode + ")";
+                    + ", preFillMode=" + this.preFillMode
+                    + ", uniformSymbols=" + this.uniformSymbols + ")";
         }
     }
 }

@@ -76,7 +76,9 @@ public final class TestOrdersGenerator {
 
         try (ExecutionTime ignore = new ExecutionTime(t -> log.debug("All test commands generated in {}", t))) {
 
-            final double[] distribution = createWeightedDistribution(coreSymbolSpecifications.size(), seed);
+            final double[] distribution = config.uniformSymbols
+                    ? createUniformDistribution(coreSymbolSpecifications.size())
+                    : createWeightedDistribution(coreSymbolSpecifications.size(), seed);
             int quotaLeft = totalTransactionsNumber;
             final Map<Integer, CompletableFuture<SymbolApiGenResult>> futures = new HashMap<>();
 
@@ -134,6 +136,12 @@ public final class TestOrdersGenerator {
 
     private static List<ApiCommand> mergeApiCommands(final List<List<ApiCommand>> lists, final long seed) {
         return lists.size() == 1 ? lists.getFirst() : RandomCollectionsMerger.mergeCollections(lists, seed);
+    }
+
+    public static double[] createUniformDistribution(int size) {
+        final double[] uniform = new double[size];
+        Arrays.fill(uniform, 1.0 / size);
+        return uniform;
     }
 
     public static double[] createWeightedDistribution(int size, int seed) {

@@ -17,6 +17,7 @@ package exchange.core2.tests.integration;
 
 import exchange.core2.core.common.config.InitialStateConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.tests.util.*;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,44 @@ import org.junit.jupiter.api.Timeout;
 
 
 public final class ITMultiOperation {
+
+    @Test
+    @Timeout(60)
+    public void shouldPerformEncodedOrdersRevelator() {
+        encodedOrders(PipelineType.REVELATOR);
+    }
+
+    @Test
+    @Timeout(60)
+    public void shouldPerformEncodedOrdersDisruptor() {
+        encodedOrders(PipelineType.DISRUPTOR);
+    }
+
+    @Test
+    @Timeout(60)
+    public void shouldPerformEncodedOrdersDisruptorSingle() {
+        encodedOrders(PipelineType.DISRUPTOR_SINGLE);
+    }
+
+    // orders submitted as frames, 16 per call; the module checks balances and the final order books
+    private static void encodedOrders(final PipelineType pipelineType) {
+        ThroughputTestsModule.throughputTestImpl(
+                PerformanceConfiguration.throughputPerformanceBuilder()
+                        .threadFactory(Thread::new)
+                        .pipelineType(pipelineType)
+                        .matchingEnginesNum(2)
+                        .riskEnginesNum(1)
+                        .build(),
+                TestDataParameters.singlePairMarginBuilder()
+                        .totalTransactionsNumber(1_000_000)
+                        .numSymbols(2)
+                        .uniformSymbols(true)
+                        .build(),
+                InitialStateConfiguration.CLEAN_TEST,
+                SerializationConfiguration.DEFAULT,
+                2,
+                16);
+    }
 
     @Test
     @Timeout(60)
