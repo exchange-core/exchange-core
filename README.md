@@ -58,8 +58,57 @@ Designed for high scalability and pauseless 24/7 operation under high-load condi
 - less than 1ms worst wire-to-wire target latency for 1M+ operations per second throughput
 - 150ns per matching for large market orders
 
-Single order book configuration is capable to process 5M operations per second on 10-years old hardware (Intel® Xeon® X5690) with moderate latency degradation
-(measured with exchange-core 0.5 on Java 8, see the configuration below):
+Measured on an AWS `m8azn.3xlarge` instance (AMD EPYC 9R05, 12 cores up to 5 GHz, no low-latency tuning) with the
+Revelator pipeline and one publishing thread (`-Dexchange.pipeline=REVELATOR -Dexchange.publisherThreads=ONE`),
+exchange-core master f44fe4d (December 2026) on Oracle JDK 26:
+- **20.6M operations per second** with two order books, one matching engine shard each
+  (`PerfThroughput#testThroughputMarginTwoSymbols`); LMAX Disruptor (`DISRUPTOR_SINGLE`) does 16.4M.
+- 15.1M operations per second with a single order book (`PerfThroughput#testThroughputMargin`); Disruptor does 13.8M.
+- Throughput tests submit pre-generated commands from one thread as fast as the pipeline takes them
+  (median of iterations, three JVMs each).
+- A single order book keeps the median latency at 0.3-0.4µs up to 8M operations per second and holds 14M:
+
+|rate|50.0%|90.0%|95.0%|99.0%|99.9%|99.99%|worst|
+|----|-----|-----|-----|-----|-----|------|-----|
+|125K|0.37µs|0.47µs|0.53µs|0.71µs|3.7µs|4.4µs|40µs|
+|250K|0.35µs|0.48µs|0.53µs|0.66µs|4.0µs|4.8µs|19µs|
+|500K|0.34µs|0.49µs|0.54µs|0.69µs|4.9µs|6.9µs|194µs|
+|  1M|0.33µs|0.48µs|0.54µs|0.71µs|4.4µs|6.1µs|24µs|
+|  2M|0.33µs|0.46µs|0.56µs|0.81µs|5.0µs|8.3µs|32µs|
+|  4M|0.32µs|0.50µs|0.74µs|1.2µs|5.7µs|11µs|25µs|
+|  6M|0.34µs|0.82µs|1.1µs|1.9µs|6.3µs|19µs|32µs|
+|  8M|0.39µs|1.3µs|1.7µs|3.2µs|6.9µs|21µs|31µs|
+| 10M|0.62µs|2.1µs|2.4µs|5.0µs|8.8µs|19µs|24µs|
+| 12M|1.7µs|3.0µs|3.5µs|7.2µs|26µs|35µs|39µs|
+| 13M|3.4µs|5.6µs|7.1µs|12µs|58µs|66µs|69µs|
+| 14M|5.5µs|11µs|16µs|74µs|84µs|86µs|87µs|
+| 15M|6.2ms|11.1ms|11.7ms|12.1ms|12.3ms|12.3ms|12.3ms|
+
+![Latency percentiles, single order book, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-margin-revelator-percentiles.png)
+
+Median p50 and p99 of three JVMs for both pipelines. Revelator has the lower p99 from 500K to 8M and holds 14M,
+Disruptor has the lower p50 from 9M and saturates at 14M:
+
+![Latency vs offered load, Revelator and Disruptor, AWS m8azn.3xlarge](docs/perf/aws-m8azn-margin-load-latency.png)
+
+Benchmark configuration:
+- Single symbol order book, margin trading (`PerfLatency#testLatencyMargin`).
+- 3,000,000 inbound messages per rate are distributed as follows: 9% GTC orders, 3% IOC orders, 6% cancel commands, 82% move commands. About 6% of all messages are triggering one or more trades.
+- 1,000 active user accounts.
+- In average ~1,000 limit orders are active, placed in ~750 different price slots.
+- Latency results are only for risk processing and orders matching. Other stuff like network interface latency, IPC, journaling is not included.
+- Test data is not bursty, meaning constant interval between commands (0.07~8µs depending on target throughput).
+- BBO prices are not changing significantly throughout the test. No avalanche orders.
+- No coordinated omission effect for latency benchmark. Any processing delay affects measurements for next following messages.
+- GC is triggered prior/after running every benchmark cycle (3,000,000 messages).
+- One risk engine and one matching engine, busy-spin waiting. The pipeline threads are pinned to cores of one L3 domain (`-Daffinity.reserved`), the publishing thread runs on other cores.
+- Ubuntu 22.04, kernel 6.8, no CPU isolation, 1 kHz timer tick (the ~5µs shelf at 99.9% and above). Oracle JDK 26.0.2.1, G1 with a 24 GB heap.
+- The table and the percentiles chart are of one JVM out of three, the median one at 14M. The other two give the same picture up to 13M.
+
+<details>
+<summary>Earlier results: exchange-core 0.5 on Intel® Xeon® X5690, Java 8</summary>
+
+Single order book configuration was capable to process 5M operations per second on 10-years old hardware (Intel® Xeon® X5690) with moderate latency degradation:
 
 |rate|50.0%|90.0%|95.0%|99.0%|99.9%|99.99%|worst|
 |----|-----|-----|-----|-----|-----|------|-----|
@@ -76,18 +125,11 @@ Single order book configuration is capable to process 5M operations per second o
 
 ![Latencies HDR Histogram](hdr-histogram.png)
 
-Benchmark configuration:
-- Single symbol order book.
-- 3,000,000 inbound messages are distributed as follows: 9% GTC orders, 3% IOC orders, 6% cancel commands, 82% move commands. About 6% of all messages are triggering one or more trades.
-- 1,000 active user accounts.
-- In average ~1,000 limit orders are active, placed in ~750 different price slots.
-- Latency results are only for risk processing and orders matching. Other stuff like network interface latency, IPC, journaling is not included.
-- Test data is not bursty, meaning constant interval between commands (0.2~8µs depending on target throughput).
-- BBO prices are not changing significantly throughout the test. No avalanche orders.
-- No coordinated omission effect for latency benchmark. Any processing delay affects measurements for next following messages.
-- GC is triggered prior/after running every benchmark cycle (3,000,000 messages).
+Same benchmark profile as above (test data intervals 0.2~8µs).
 - RHEL 7.5, network-latency tuned-adm profile, dual X5690 6 cores 3.47GHz, one socket isolated and tickless, spectre/meltdown protection disabled.
 - Java version 8u192, newer Java 8 versions can have a [performance bug](https://bugs.java.com/bugdatabase/view_bug.do?bug_id=JDK-8221355)
+
+</details>
 
 ## Features
 - HFT optimized. Priority is a limit-order-move operation mean latency (currently ~0.5µs). Cancel operation takes ~0.7µs, placing new order ~1.0µs;
