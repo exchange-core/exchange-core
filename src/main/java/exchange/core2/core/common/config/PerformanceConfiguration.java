@@ -173,6 +173,30 @@ public final class PerformanceConfiguration {
                 .orderBookFactory((IOrderBook.ConfiguredOrderBookFactory) OrderBookDirectImpl::new);
     }
 
+    /**
+     * The highest rate at which latency stays bounded: busy-spin threads as {@link #latencyPerformanceBuilder()},
+     * four matching engine shards for a load spread over several symbols, and large command groups (4096 commands or
+     * 100 us) that cut the hand-offs between the pipeline stages. The groups cost latency: the median at high rates is
+     * tens of microseconds. Six pipeline threads (one risk engine, four matching engines, results) plus the publisher.
+     * For lower latency below the limit, set the groups of {@link #latencyPerformanceBuilder()} (256 commands or
+     * 10 us) on the returned builder: about 4% lower limit on an EPYC 9R05, 15% on a Xeon Gold 6244.
+     */
+    public static PerformanceConfigurationBuilder latencyThroughputPerformanceBuilder() {
+
+        return builder()
+                .ringBufferSize(16 * 1024)
+                .matchingEnginesNum(4)
+                .riskEnginesNum(1)
+                .msgsInGroupLimit(4_096)
+                .maxGroupDurationNs(100_000)
+                .sendL2ForEveryCmd(false)
+                .l2RefreshDepth(8)
+                .threadFactory(new AffinityThreadFactory(AffinityThreadFactory.ThreadAffinityMode.THREAD_AFFINITY_ENABLE_PER_LOGICAL_CORE))
+                .waitStrategy(CoreWaitStrategy.BUSY_SPIN)
+                .binaryCommandsLz4CompressorFactory(() -> LZ4Factory.fastestInstance().highCompressor())
+                .orderBookFactory((IOrderBook.ConfiguredOrderBookFactory) OrderBookDirectImpl::new);
+    }
+
     public static PerformanceConfigurationBuilder throughputPerformanceBuilder() {
 
         return builder()
@@ -180,7 +204,7 @@ public final class PerformanceConfiguration {
                 .matchingEnginesNum(4)
                 .riskEnginesNum(2)
                 .msgsInGroupLimit(4_096)
-                .maxGroupDurationNs(4_000_000)
+                .maxGroupDurationNs(100_000)
                 .sendL2ForEveryCmd(false)
                 .l2RefreshDepth(8)
                 .threadFactory(new AffinityThreadFactory(AffinityThreadFactory.ThreadAffinityMode.THREAD_AFFINITY_ENABLE_PER_LOGICAL_CORE))
