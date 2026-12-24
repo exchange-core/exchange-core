@@ -60,34 +60,36 @@ Designed for high scalability and pauseless 24/7 operation under high-load condi
 
 Measured on an AWS `m8azn.3xlarge` instance (AMD EPYC 9R05, 12 cores up to 5 GHz, no low-latency tuning) with the
 Revelator pipeline and one publishing thread (`-Dexchange.pipeline=REVELATOR -Dexchange.publisherThreads=ONE`),
-exchange-core master f44fe4d (December 2026) on Oracle JDK 26:
-- **20.6M operations per second** with two order books, one matching engine shard each
+exchange-core master 4ef13a9 (December 2026) on Oracle JDK 26:
+- **20.5M operations per second** with two order books, one matching engine shard each
   (`PerfThroughput#testThroughputMarginTwoSymbols`); LMAX Disruptor (`DISRUPTOR_SINGLE`) does 16.4M.
-- 15.1M operations per second with a single order book (`PerfThroughput#testThroughputMargin`); Disruptor does 13.8M.
+- 15.4M operations per second with a single order book (`PerfThroughput#testThroughputMargin`); Disruptor does 13.7M.
 - Throughput tests submit pre-generated commands from one thread as fast as the pipeline takes them
   (median of iterations, three JVMs each).
+- **22-26.5M operations per second with p99 under 1ms** on four order books with the `latencyThroughput` profile
+  ([below](#peak-rate-with-bounded-latency)); Disruptor holds 18M.
 - A single order book keeps the median latency at 0.3-0.4µs up to 8M operations per second and holds 14M:
 
 |rate|50.0%|90.0%|95.0%|99.0%|99.9%|99.99%|worst|
 |----|-----|-----|-----|-----|-----|------|-----|
-|125K|0.37µs|0.47µs|0.53µs|0.71µs|3.7µs|4.4µs|40µs|
-|250K|0.35µs|0.48µs|0.53µs|0.66µs|4.0µs|4.8µs|19µs|
-|500K|0.34µs|0.49µs|0.54µs|0.69µs|4.9µs|6.9µs|194µs|
-|  1M|0.33µs|0.48µs|0.54µs|0.71µs|4.4µs|6.1µs|24µs|
-|  2M|0.33µs|0.46µs|0.56µs|0.81µs|5.0µs|8.3µs|32µs|
-|  4M|0.32µs|0.50µs|0.74µs|1.2µs|5.7µs|11µs|25µs|
-|  6M|0.34µs|0.82µs|1.1µs|1.9µs|6.3µs|19µs|32µs|
-|  8M|0.39µs|1.3µs|1.7µs|3.2µs|6.9µs|21µs|31µs|
-| 10M|0.62µs|2.1µs|2.4µs|5.0µs|8.8µs|19µs|24µs|
-| 12M|1.7µs|3.0µs|3.5µs|7.2µs|26µs|35µs|39µs|
-| 13M|3.4µs|5.6µs|7.1µs|12µs|58µs|66µs|69µs|
-| 14M|5.5µs|11µs|16µs|74µs|84µs|86µs|87µs|
-| 15M|6.2ms|11.1ms|11.7ms|12.1ms|12.3ms|12.3ms|12.3ms|
+|125K|0.37µs|0.47µs|0.52µs|0.62µs|0.76µs|2.6µs|185µs|
+|250K|0.35µs|0.47µs|0.52µs|0.68µs|5.0µs|5.8µs|42µs|
+|500K|0.33µs|0.48µs|0.53µs|0.67µs|4.2µs|8.4µs|204µs|
+|  1M|0.32µs|0.47µs|0.53µs|0.70µs|4.6µs|6.1µs|23µs|
+|  2M|0.31µs|0.46µs|0.55µs|0.80µs|4.9µs|6.6µs|23µs|
+|  4M|0.31µs|0.49µs|0.73µs|1.1µs|5.3µs|12µs|25µs|
+|  6M|0.32µs|0.78µs|1.1µs|1.8µs|5.8µs|11µs|26µs|
+|  8M|0.38µs|1.3µs|1.6µs|2.9µs|6.7µs|14µs|25µs|
+| 10M|0.56µs|1.9µs|2.3µs|4.7µs|8.3µs|21µs|31µs|
+| 12M|1.3µs|2.7µs|3.1µs|6.6µs|15µs|22µs|24µs|
+| 13M|2.4µs|4.8µs|6.8µs|52µs|117µs|131µs|135µs|
+| 14M|4.1µs|7.6µs|9.4µs|19µs|68µs|71µs|73µs|
+| 15M|1.9ms|3.2ms|3.3ms|3.4ms|3.5ms|3.5ms|3.5ms|
 
 ![Latency percentiles, single order book, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-margin-revelator-percentiles.png)
 
-Median p50 and p99 of three JVMs for both pipelines. Revelator has the lower p99 from 500K to 8M and holds 14M,
-Disruptor has the lower p50 from 9M and saturates at 14M:
+Median p50 and p99 of three JVMs for both pipelines. Revelator has the lower p99 up to 9M and holds 14M,
+Disruptor has the lower p50 from 10M and saturates at 14M:
 
 ![Latency vs offered load, Revelator and Disruptor, AWS m8azn.3xlarge](docs/perf/aws-m8azn-margin-load-latency.png)
 
@@ -103,7 +105,25 @@ Benchmark configuration:
 - GC is triggered prior/after running every benchmark cycle (3,000,000 messages).
 - One risk engine and one matching engine, busy-spin waiting. The pipeline threads are pinned to cores of one L3 domain (`-Daffinity.reserved`), the publishing thread runs on other cores.
 - Ubuntu 22.04, kernel 6.8, no CPU isolation, 1 kHz timer tick (the ~5µs shelf at 99.9% and above). Oracle JDK 26.0.2.1, G1 with a 24 GB heap.
-- The table and the percentiles chart are of one JVM out of three, the median one at 14M. The other two give the same picture up to 13M.
+- The table and the percentiles chart are of one JVM out of three, the median one at 14M. The other two give the same
+  picture, except one stall of 3-4ms each at 125K or 250K (seen at 99.99% and worst), most likely the VM.
+
+### Peak rate with bounded latency
+
+`PerformanceConfiguration.latencyThroughputPerformanceBuilder()` trades some latency for rate: four matching engine
+shards and command groups of up to 4096 commands or 100µs. `PerfLatency#testLatencyThroughput` drives it with four
+order books of equal load. Orders arrive encoded in batches of 32 (`ExchangeApi.submitEncodedOrders`), and all orders of
+a batch share one arrival time, as the orders of one network packet or FPGA frame do. On the same instance:
+- Revelator holds 22-26.5M operations per second with p99 under 1ms (three JVMs: 26.5M, 23M and 22M).
+  Disruptor with the same settings holds 18M in all three.
+- Up to 14M the median latency is about 4µs. Most of it is the wait behind the earlier orders of the same batch.
+- At 20M, p50 is 32µs and p99 0.4ms.
+- For lower latency below the limit, set the groups of the latency profile (256 commands or 10µs) on the builder. On
+  this instance the limit then drops by about 4%, and p50 at 20M falls to 7µs.
+- Revelator's six pipeline threads fit one L3 domain of this instance (six cores), and the publisher runs next to it.
+  Disruptor needs eight pipeline threads for the same layout, so they span both L3 domains.
+
+![Latency vs offered load, latencyThroughput profile, Revelator and Disruptor, AWS m8azn.3xlarge](docs/perf/aws-m8azn-latency-throughput-load.png)
 
 ## Features
 - HFT optimized. Priority is a limit-order-move operation mean latency (currently ~0.5µs). Cancel operation takes ~0.7µs, placing new order ~1.0µs;
