@@ -62,8 +62,8 @@ Measured on an AWS `m8azn.3xlarge` instance (AMD EPYC 9R05, 12 cores up to 5 GHz
 Revelator pipeline and one publishing thread (`-Dexchange.pipeline=REVELATOR -Dexchange.publisherThreads=ONE`),
 exchange-core master 4ef13a9 (December 2026) on Oracle JDK 26:
 - **20.5M operations per second** with two order books, one matching engine shard each
-  (`PerfThroughput#testThroughputMarginTwoSymbols`); LMAX Disruptor (`DISRUPTOR_SINGLE`) does 16.4M.
-- 15.4M operations per second with a single order book (`PerfThroughput#testThroughputMargin`); Disruptor does 13.7M.
+  (`PerfThroughput#testThroughputMarginTwoSymbols`).
+- 15.4M operations per second with a single order book (`PerfThroughput#testThroughputMargin`).
 - Throughput tests submit pre-generated commands from one thread as fast as the pipeline takes them
   (median of iterations, three JVMs each).
 - **24.6M operations per second with p99 under 1ms** on four order books with the `latencyThroughput` profile
