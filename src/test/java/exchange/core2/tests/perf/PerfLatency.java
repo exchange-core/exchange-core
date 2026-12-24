@@ -51,6 +51,62 @@ public final class PerfLatency {
     }
 
     /**
+     * Margin latency at high rates, the latency-throughput profile: one symbol of equal load per matching engine shard
+     * (four), and orders arrive encoded in batches of 32 (a network packet or an FPGA frame carrying several orders).
+     * All orders of a batch share its arrival time, so their latency includes the wait behind the earlier orders of
+     * the batch.
+     * - 1K users with 2K currency accounts
+     * - 1K limit orders targeted for prefill
+     * - 3M benchmark commands per offered rate from 1M to 30M, 16 warmup cycles
+     * - 1 RE / 4 ME
+     * {@code -Dperf.latency.batch}, {@code -Dperf.latency.ring}, {@code -Dperf.latency.groupLimit},
+     * {@code -Dperf.latency.groupNs}, {@code -Dperf.latency.me} (shards and symbols), {@code -Dperf.latency.re} and
+     * {@code -Dperf.latency.tx} override the profile for experiments.
+     */
+    @Test
+    public void testLatencyThroughput() {
+        final PerformanceConfiguration.PerformanceConfigurationBuilder cfg =
+                PerformanceConfiguration.latencyThroughputPerformanceBuilder();
+        final Integer ring = Integer.getInteger("perf.latency.ring");
+        if (ring != null) {
+            cfg.ringBufferSize(ring);
+        }
+        final Integer groupLimit = Integer.getInteger("perf.latency.groupLimit");
+        if (groupLimit != null) {
+            cfg.msgsInGroupLimit(groupLimit);
+        }
+        final Integer groupNs = Integer.getInteger("perf.latency.groupNs");
+        if (groupNs != null) {
+            cfg.maxGroupDurationNs(groupNs);
+        }
+        final Integer shards = Integer.getInteger("perf.latency.me");
+        if (shards != null) {
+            cfg.matchingEnginesNum(shards);
+        }
+        final Integer riskShards = Integer.getInteger("perf.latency.re");
+        if (riskShards != null) {
+            cfg.riskEnginesNum(riskShards);
+        }
+        final PerformanceConfiguration perfCfg = cfg.build();
+        latencyTestImpl(
+                perfCfg,
+                TestDataParameters.singlePairMarginBuilder()
+                        // one symbol per matching engine shard
+                        .numSymbols(perfCfg.getMatchingEnginesNum())
+                        .uniformSymbols(true)
+                        .totalTransactionsNumber(Integer.getInteger("perf.latency.tx", 3_000_000))
+                        .build(),
+                InitialStateConfiguration.CLEAN_TEST,
+                SerializationConfiguration.DEFAULT,
+                16,
+                new int[]{1_000_000, 2_000_000, 4_000_000, 6_000_000, 8_000_000, 10_000_000, 12_000_000, 14_000_000,
+                        16_000_000, 18_000_000, 20_000_000, 21_000_000, 22_000_000, 23_000_000, 24_000_000, 24_500_000,
+                        25_000_000, 25_500_000, 26_000_000, 26_500_000, 27_000_000, 27_500_000, 28_000_000, 29_000_000,
+                        30_000_000},
+                32);
+    }
+
+    /**
      * Single-symbol spot latency test.
      * - 1K users with 2K currency accounts
      * - 1K limit orders targeted for prefill
