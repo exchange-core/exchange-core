@@ -27,6 +27,7 @@ import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.config.InitialStateConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.SerializationConfiguration;
+import exchange.core2.core.pipeline.OrderCommandFrame;
 import org.HdrHistogram.Histogram;
 import org.agrona.collections.MutableInteger;
 import org.eclipse.collections.impl.map.mutable.primitive.LongLongHashMap;
@@ -35,9 +36,14 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.io.PrintStream;
+import java.io.PrintWriter;
+import java.io.UncheckedIOException;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -68,16 +74,70 @@ public class LatencyTestsModule {
         return EPSILON_GC;
     }
 
+    /** Offered rates of the measured sweep, commands/s, comma separated; overrides the rates of the test. */
+    private static final int[] SWEEP_RATES = parseRates(System.getProperty("perf.latency.rates"));
+
+    /** Orders per batch, overrides the batch of the test: 0 submits command objects one by one. */
+    private static final int BATCH = Integer.getInteger("perf.latency.batch", -1);
+
+    /** Offered rate of the warmup cycles, commands/s. */
+    private static final int WARMUP_RATE = Integer.getInteger("perf.latency.warmupRate", 1_000_000);
+
+    /** If set, every measured rate writes its histogram to {@code <dir>/<rate>.csv} as {@code latency_ns,count}. */
+    private static final String HISTOGRAM_DIR = System.getProperty("perf.latency.histogramDir");
+
+    private static int[] parseRates(final String rates) {
+        if (rates == null || rates.isBlank()) {
+            return null;
+        }
+        return Arrays.stream(rates.split(",")).map(String::trim).mapToInt(Integer::parseInt).toArray();
+    }
+
+    private static void writeHistogramCsv(final Path file, final Histogram histogram) {
+        try {
+            Files.createDirectories(file.getParent());
+            try (PrintWriter out = new PrintWriter(Files.newBufferedWriter(file))) {
+                out.println("latency_ns,count");
+                histogram.recordedValues().forEach(
+                        v -> out.println(v.getValueIteratedTo() + "," + v.getCountAtValueIteratedTo()));
+            }
+        } catch (final IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+
+    /**
+     * Sweep of 200K, 300K, ... commands/s until the median latency reaches 10 ms, commands submitted one by one.
+     */
     public static void latencyTestImpl(final PerformanceConfiguration performanceCfg,
                                        final TestDataParameters testDataParameters,
                                        final InitialStateConfiguration initialStateCfg,
                                        final SerializationConfiguration serializationCfg,
                                        final int warmupCycles) {
+        latencyTestImpl(performanceCfg, testDataParameters, initialStateCfg, serializationCfg, warmupCycles, null, 0);
+    }
 
-        final int targetTps = 200_000; // transactions per second
+    /**
+     * Latency from the planned arrival time of a command to its result, at constant offered rates. The sweep ends
+     * after the given rates or once the median latency reaches 10 ms.
+     *
+     * @param rates offered rates, commands/s; null for 200K, 300K, ... in 100K steps
+     * @param batch 0 submits command objects one by one, each at its own planned time; N submits the orders encoded,
+     *              N per {@link ExchangeApi#submitEncodedOrders} call, and all N arrive at once: they share the
+     *              planned time of their batch, as orders in one network packet or FPGA frame do
+     */
+    public static void latencyTestImpl(final PerformanceConfiguration performanceCfg,
+                                       final TestDataParameters testDataParameters,
+                                       final InitialStateConfiguration initialStateCfg,
+                                       final SerializationConfiguration serializationCfg,
+                                       final int warmupCycles,
+                                       final int[] rates,
+                                       final int batch) {
+
+        final int[] sweepRates = SWEEP_RATES != null ? SWEEP_RATES : rates;
+        final int ordersPerBatch = BATCH >= 0 ? BATCH : batch;
+        final int firstTps = sweepRates != null ? sweepRates[0] : 200_000;
         final int targetTpsStep = 100_000;
-
-        final int warmupTps = 1_000_000;
 
         final ExchangeTestContainer.TestDataFutures testDataFutures = ExchangeTestContainer.prepareTestDataAsync(testDataParameters, 1);
 
@@ -88,6 +148,10 @@ public class LatencyTestsModule {
             final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
             final long[] plannedNs = new long[benchmarkCommands.size()];
             final Histogram histogram = new Histogram(Integer.MAX_VALUE, 2);
+            final long[] frames = ordersPerBatch > 0 ? ExchangeApi.encodeOrders(benchmarkCommands) : null;
+            final boolean[] measuring = {false};
+            log.info("Offered rates {}, {}", sweepRates != null ? Arrays.toString(sweepRates) : "from 200K in 100K steps",
+                    ordersPerBatch > 0 ? "orders encoded, " + ordersPerBatch + " per batch" : "commands one by one");
 
             final IntFunction<Boolean> testIteration = tps -> {
                 try {
@@ -95,7 +159,8 @@ public class LatencyTestsModule {
 
                     // Only the results thread writes to the histogram, and await() hands it back to this thread.
                     histogram.reset();
-                    final CountDownLatch latchBenchmark = new CountDownLatch(plannedNs.length);
+                    // Counted down once, by the last result: a countDown per result costs the results thread a CAS.
+                    final CountDownLatch latchBenchmark = new CountDownLatch(1);
                     final MutableInteger received = new MutableInteger(0);
                     final MutableInteger failedOrders = new MutableInteger(0);
 
@@ -105,21 +170,36 @@ public class LatencyTestsModule {
                         if (cmd.resultCode != CommandResultCode.SUCCESS) {
                             failedOrders.value++;
                         }
-                        latchBenchmark.countDown();
+                        if (received.value == plannedNs.length) {
+                            latchBenchmark.countDown();
+                        }
                     });
 
-                    final int nanosPerCmd = 1_000_000_000 / tps;
                     final long startTimeNs = System.nanoTime();
 
-                    long plannedTimestamp = System.nanoTime();
-
-                    for (int i = 0; i < plannedNs.length; i++) {
-                        while (System.nanoTime() < plannedTimestamp) {
-                            // spin until its time to send next command
+                    if (ordersPerBatch == 0) {
+                        final int nanosPerCmd = 1_000_000_000 / tps;
+                        long plannedTimestamp = System.nanoTime();
+                        for (int i = 0; i < plannedNs.length; i++) {
+                            while (System.nanoTime() < plannedTimestamp) {
+                                // spin until its time to send next command
+                            }
+                            plannedNs[i] = plannedTimestamp;
+                            api.submitCommand(benchmarkCommands.get(i));
+                            plannedTimestamp += nanosPerCmd;
                         }
-                        plannedNs[i] = plannedTimestamp;
-                        api.submitCommand(benchmarkCommands.get(i));
-                        plannedTimestamp += nanosPerCmd;
+                    } else {
+                        final double batchNs = ordersPerBatch * 1e9 / tps;
+                        final long firstTimestamp = System.nanoTime();
+                        for (int i = 0, b = 0; i < plannedNs.length; i += ordersPerBatch, b++) {
+                            final long plannedTimestamp = firstTimestamp + (long) (b * batchNs);
+                            final int count = Math.min(ordersPerBatch, plannedNs.length - i);
+                            while (System.nanoTime() < plannedTimestamp) {
+                                // spin until its time to send next batch
+                            }
+                            Arrays.fill(plannedNs, i, i + count, plannedTimestamp);
+                            api.submitEncodedOrders(frames, i * OrderCommandFrame.PAYLOAD_LONGS, count);
+                        }
                     }
 
                     latchBenchmark.await();
@@ -134,7 +214,7 @@ public class LatencyTestsModule {
 
                     // With reduced verification, still check the first rate and the saturation point.
                     final boolean belowLimit = histogram.getValueAtPercentile(50.0) < 10_000_000;
-                    if (VERIFY_EVERY_ITERATION || tps == targetTps || !belowLimit) {
+                    if (VERIFY_EVERY_ITERATION || tps == firstTps || !belowLimit) {
                         testDataFutures.coreSymbolSpecifications.join().forEach(
                                 symbol -> assertEquals(
                                         genResult.getGenResults().get(symbol.symbolId).getFinalOrderBookSnapshot(),
@@ -142,6 +222,10 @@ public class LatencyTestsModule {
                     }
 
                     // TODO compare events, balances, positions
+
+                    if (measuring[0] && HISTOGRAM_DIR != null) {
+                        writeHistogramCsv(Path.of(HISTOGRAM_DIR, tps + ".csv"), histogram);
+                    }
 
                     if (WRITE_HDR_HISTOGRAMS) {
                         try (PrintStream out = new PrintStream(new File(System.currentTimeMillis() + "-" + perfMt + ".perc"))) {
@@ -167,11 +251,14 @@ public class LatencyTestsModule {
             container.executeTestingThread(() -> {
                 log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
-                        .forEach(i -> testIteration.apply(warmupTps));
+                        .forEach(i -> testIteration.apply(WARMUP_RATE));
                 log.debug("Warmup done, starting tests");
+                measuring[0] = true;
 
-                return IntStream.range(0, 10000)
-                        .map(i -> targetTps + targetTpsStep * i)
+                final IntStream sweep = sweepRates != null
+                        ? Arrays.stream(sweepRates)
+                        : IntStream.range(0, 10000).map(i -> firstTps + targetTpsStep * i);
+                return sweep
                         .mapToObj(testIteration::apply)
                         .allMatch(x -> x);
             });
