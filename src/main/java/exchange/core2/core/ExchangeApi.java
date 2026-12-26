@@ -194,7 +194,7 @@ public final class ExchangeApi {
             case ApiResumeUser user -> submitCommandAsync(RESUME_USER_TRANSLATOR, user);
             case ApiRemoveUser user -> submitCommandAsync(REMOVE_USER_TRANSLATOR, user);
             case ApiSuspendUser user -> submitCommandAsync(SUSPEND_USER_TRANSLATOR, user);
-            case ApiBinaryDataCommand binary -> submitBinaryDataAsync(binary.data);
+            case ApiBinaryDataCommand binary -> submitBinaryCommandAsync(binary.data, binary.transferId, c -> c.resultCode);
             case ApiPersistState persist -> submitPersistCommandAsync(persist);
             case ApiReset reset -> submitCommandAsync(RESET_TRANSLATOR, reset);
             case ApiNop nop -> submitCommandAsync(NOP_TRANSLATOR, nop);
