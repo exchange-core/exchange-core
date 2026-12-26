@@ -86,7 +86,21 @@ p50 and p99 against the offered load, from 1M in 0.1M steps (median of six JVMs 
 
 ![Latency vs offered load, latencyThroughput profile, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-latency-throughput-load.png)
 
-Benchmark configuration:
+For lower latency at moderate rates there is `PerformanceConfiguration.balancedPerformanceBuilder()`: three matching
+engine shards and command groups of up to 512 commands or 5µs. With the publishing thread it has six threads, and all of
+them fit one L3 domain of this machine, which keeps the median at 0.4µs up to 5M. On three order books of equal load it
+holds **21.8M operations per second with p99 under 1ms** (the lower of the two middle JVMs of six, they hold from 21.3M
+to 22.4M). Master cbb3c19, `PerfLatency#testLatencyBalanced`, quick sweep, median of six JVMs at each rate:
+
+|rate|50.0%|90.0%|99.0%|99.9%|
+|----|-----|-----|-----|-----|
+|   1M|0.40µs|0.53µs|0.76µs|5.0µs|
+|   5M|0.39µs|0.71µs|1.5µs|6.6µs|
+|  10M|0.58µs|1.53µs|4.1µs|8.4µs|
+|  15M|1.61µs|2.65µs|12.9µs|232µs|
+|  20M|8.8µs|13.4µs|461µs|507µs|
+
+Benchmark configuration (`latencyThroughput` profile):
 - `PerformanceConfiguration.latencyThroughputPerformanceBuilder()`: one risk engine, four matching engine shards,
   command groups of up to 512 commands or 100µs (`PerfLatency#testLatencyThroughput`).
 - Four order books of equal load, one per matching engine shard, margin trading.

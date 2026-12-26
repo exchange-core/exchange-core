@@ -178,8 +178,8 @@ public final class PerformanceConfiguration {
      * four matching engine shards for a load spread over several symbols, and command groups of 512 commands or 100 us.
      * R2 of a group runs after its last command, on the thread of R1, so the group size sets the median at high rates:
      * on an EPYC 9R05 it is about 9 us at 20M/s, and 36-40 us with groups of 4096. Both hold 24-25M/s, the difference
-     * is within the spread between JVMs. A shorter time limit gains nothing: at low rates the median is the same, and
-     * near the limit the publisher then checks the progress of the matching engines more often and handles 3M/s less.
+     * is within the spread between JVMs. A shorter time limit lowers p99 up to 15M/s, not the median, but near the limit
+     * the publisher then checks the progress of the matching engines more often and handles 3M/s less.
      * Six pipeline threads (one risk engine, four matching engines, results) plus the publisher.
      */
     public static PerformanceConfigurationBuilder latencyThroughputPerformanceBuilder() {
@@ -196,6 +196,23 @@ public final class PerformanceConfiguration {
                 .waitStrategy(CoreWaitStrategy.BUSY_SPIN)
                 .binaryCommandsLz4CompressorFactory(() -> LZ4Factory.fastestInstance().highCompressor())
                 .orderBookFactory((IOrderBook.ConfiguredOrderBookFactory) OrderBookDirectImpl::new);
+    }
+
+    /**
+     * Lower latency than {@link #latencyThroughputPerformanceBuilder()} at rates up to about 15M/s, for a lower maximum:
+     * three matching engine shards and a group time limit of 5 us, the rest is the same. Its five pipeline threads (one
+     * risk engine, three matching engines, results) and the publisher fit one L3 cache shared by six cores, and the
+     * median depends on that: pin all six threads to such cores ({@code -Daffinity.reserved}). With the publisher behind
+     * another L3 cache the median is as high as with four matching engines.
+     * On an EPYC 9R05 with three symbols of equal load the median is 0.4 us up to 5M/s and 0.6 us at 10M/s (four matching
+     * engines: 0.6-1 us and 2.7 us), and it holds about 22M/s instead of 24-25M/s. The time limit of 5 us instead of
+     * 100 us lowers p99 2 to 5 times up to 10M/s, to 1.5 us at 5M/s, and does not change the maximum here.
+     */
+    public static PerformanceConfigurationBuilder balancedPerformanceBuilder() {
+
+        return latencyThroughputPerformanceBuilder()
+                .matchingEnginesNum(3)
+                .maxGroupDurationNs(5_000);
     }
 
     public static PerformanceConfigurationBuilder throughputPerformanceBuilder() {
