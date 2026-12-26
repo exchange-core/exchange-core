@@ -236,11 +236,12 @@ public abstract class ITRemoveSymbol {
     }
 
     private List<UUID> usersOnLastRiskShard(final int count) {
-        final long shardMask = getPerformanceConfiguration().getRiskEnginesNum() - 1;
+        final int numShards = getPerformanceConfiguration().getRiskEnginesNum();
+        final int lastShard = numShards - 1;
         final List<UUID> users = new ArrayList<>();
         for (long n = 2_000_000; users.size() < count; n++) {
             final UUID uid = TestConstants.uidOf(n);
-            if (RiskEngine.uidShard(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), shardMask) == shardMask) {
+            if (RiskEngine.uidShard(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), numShards) == lastShard) {
                 users.add(uid);
             }
         }

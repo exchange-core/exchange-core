@@ -168,6 +168,14 @@ class RevelatorPipelineIntegrationTest {
         verifyDifferentialParity(2, 4);
     }
 
+    @Test
+    @Timeout(30)
+    void differentialParityShardedNonPow2() throws Exception {
+        verifyDifferentialParity(3, 5);
+        verifyDifferentialParity(6, 3);
+        verifyDifferentialParity(3, 9);
+    }
+
     private void verifyDifferentialParity(final int riskShards, final int meShards) throws Exception {
         final DifferentialTrace disruptorTrace = runDifferentialWorkload(PipelineType.DISRUPTOR, riskShards, meShards);
         final DifferentialTrace disruptorSingleTrace = runDifferentialWorkload(PipelineType.DISRUPTOR_SINGLE, riskShards, meShards);
@@ -183,10 +191,13 @@ class RevelatorPipelineIntegrationTest {
     @Timeout(30)
     void crossBackendSnapshotAndJournalRecoveryBothDirections(@TempDir final Path tempDir) throws Exception {
         // Direction 1: write snapshot + journal with DISRUPTOR, recover with REVELATOR
-        verifyCrossBackendRecovery(tempDir.resolve("d2r"), PipelineType.DISRUPTOR, PipelineType.REVELATOR);
+        verifyCrossBackendRecovery(tempDir.resolve("d2r"), PipelineType.DISRUPTOR, PipelineType.REVELATOR, 2, 2);
 
         // Direction 2: write snapshot + journal with REVELATOR, recover with DISRUPTOR
-        verifyCrossBackendRecovery(tempDir.resolve("r2d"), PipelineType.REVELATOR, PipelineType.DISRUPTOR);
+        verifyCrossBackendRecovery(tempDir.resolve("r2d"), PipelineType.REVELATOR, PipelineType.DISRUPTOR, 2, 2);
+
+        // Non-power-of-two shards: 3R x 5M
+        verifyCrossBackendRecovery(tempDir.resolve("r2d_3x5"), PipelineType.REVELATOR, PipelineType.DISRUPTOR, 3, 5);
     }
 
     @Test
@@ -628,9 +639,11 @@ class RevelatorPipelineIntegrationTest {
 
     private void verifyCrossBackendRecovery(final Path storageDir,
                                             final PipelineType writerBackend,
-                                            final PipelineType readerBackend) throws Exception {
+                                            final PipelineType readerBackend,
+                                            final int riskShards,
+                                            final int meShards) throws Exception {
         Files.createDirectories(storageDir);
-        final String exchangeId = "XREC_" + writerBackend + "_" + readerBackend;
+        final String exchangeId = "XREC_" + writerBackend + "_" + readerBackend + "_" + riskShards + "x" + meShards;
         final long snapshotId = 42_000L;
         final SerializationConfiguration serCfg = diskJournalingConfig(storageDir);
 
@@ -638,8 +651,8 @@ class RevelatorPipelineIntegrationTest {
                 .pipelineType(writerBackend)
                 .ringBufferSize(1024)
                 .msgsInGroupLimit(16)
-                .riskEnginesNum(2)
-                .matchingEnginesNum(2)
+                .riskEnginesNum(riskShards)
+                .matchingEnginesNum(meShards)
                 .waitStrategy(CoreWaitStrategy.BLOCKING)
                 .orderBookFactory((IOrderBook.ConfiguredOrderBookFactory) OrderBookDirectImpl::new)
                 .build();
@@ -648,8 +661,8 @@ class RevelatorPipelineIntegrationTest {
                 .pipelineType(readerBackend)
                 .ringBufferSize(1024)
                 .msgsInGroupLimit(16)
-                .riskEnginesNum(2)
-                .matchingEnginesNum(2)
+                .riskEnginesNum(riskShards)
+                .matchingEnginesNum(meShards)
                 .waitStrategy(CoreWaitStrategy.BLOCKING)
                 .orderBookFactory((IOrderBook.ConfiguredOrderBookFactory) OrderBookDirectImpl::new)
                 .build();

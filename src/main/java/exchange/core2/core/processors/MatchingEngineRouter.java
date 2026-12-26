@@ -66,9 +66,13 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
     // local objects pool for order books
     private final ObjectsPool objectsPool;
 
-    // sharding by symbolId
+    // sharding by symbolId (inline primitive fields: zero indirection / zero invokeinterface on hot path)
     private final int shardId;
     private final long shardMask;
+    private final long symbolOwnerMask;
+    private final long symbolFastModC;
+    private final long symbolFastModLimit;
+    private final long symbolShardOffset;
 
     private final String exchangeId; // TODO validate
     private final Path folder;
@@ -91,9 +95,7 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
                                 final SharedPool sharedPool,
                                 final ExchangeConfiguration exchangeCfg) {
 
-        if (Long.bitCount(numShards) != 1) {
-            throw new IllegalArgumentException("Invalid number of shards " + numShards + " - must be power of 2");
-        }
+        final int numShardsInt = Sharding.validateCount(numShards);
 
         final InitialStateConfiguration initStateCfg = exchangeCfg.getInitStateCfg();
 
@@ -102,6 +104,10 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
 
         this.shardId = shardId;
         this.shardMask = numShards - 1;
+        this.symbolOwnerMask = Sharding.symbolOwnerMask64(shardId, numShardsInt);
+        this.symbolFastModC = Sharding.symbolFastModC(numShardsInt);
+        this.symbolFastModLimit = this.symbolFastModC - 1L;
+        this.symbolShardOffset = Sharding.symbolShardOffset(shardId, numShardsInt);
         this.serializationProcessor = serializationProcessor;
         this.orderBookFactory = orderBookFactory;
         this.eventsHelper = new OrderBookEventsHelper(sharedPool::getChain);
@@ -236,8 +242,24 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
     }
 
 
-    private boolean symbolForThisHandler(final long symbol) {
-        return (shardMask == 0) || ((symbol & shardMask) == shardId);
+    public boolean symbolForThisHandler(final int symbol) {
+        final long mask = this.symbolOwnerMask;
+        if (mask != 0L) {
+            return ((mask >>> symbol) & 1L) != 0L;
+        }
+        return Long.compareUnsigned((Integer.toUnsignedLong(symbol) + symbolShardOffset) * symbolFastModC, symbolFastModLimit) <= 0;
+    }
+
+    public long getSymbolOwnerMask() {
+        return symbolOwnerMask;
+    }
+
+    public long getSymbolFastModC() {
+        return symbolFastModC;
+    }
+
+    public long getSymbolShardOffset() {
+        return symbolShardOffset;
     }
 
 

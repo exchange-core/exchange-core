@@ -29,6 +29,8 @@ import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.processors.MatchingEngineRouter;
 import exchange.core2.core.processors.ResultsHandler;
 import exchange.core2.core.processors.RiskEngine;
+import exchange.core2.core.processors.Sharding;
+import exchange.core2.core.processors.SymbolShardRouter;
 import exchange.core2.core.processors.journaling.ISerializationProcessor;
 import exchange.core2.revelator.FrameLayout;
 import exchange.core2.revelator.Revelator;
@@ -194,8 +196,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
         final int riskCount = riskEngines.size();
         final int meCount = matchingEngines.size();
-        final long r1Mask = riskCount - 1L;
-        final int meMask = meCount - 1;
+        final SymbolShardRouter meRouter = new SymbolShardRouter(meCount);
 
         final int payloadLongs = OrderCommandFrame.PAYLOAD_LONGS;
         final ObjectColumn<CommandResultCode>[] r1ResultCodes = new ObjectColumn[riskCount];
@@ -264,7 +265,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         for (int r = 0; r < riskCount; r++) {
             final RiskTwoStepHandler handler = new RiskTwoStepHandler(
                     r,
-                    meMask,
+                    meRouter,
                     riskEngines.get(r),
                     orderCommands,
                     r1ResultCodes[r],
@@ -292,10 +293,10 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
 
         final IFence[] meReleasingFences = new IFence[meCount];
         for (int m = 0; m < meCount; m++) {
+            final MatchingEngineRouter mer = matchingEngines.get(m);
             final MatchingEngineHandler handler = new MatchingEngineHandler(
                     m,
-                    meMask,
-                    matchingEngines.get(m),
+                    mer,
                     orderCommands,
                     r1ResultCodes,
                     meResultCodes[m],
@@ -332,8 +333,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         final SimpleFlowProcessor resultsProcessor = new SimpleFlowProcessor(
                 new ResultsStageHandler(
                         resultsConsumer,
-                        r1Mask,
-                        meMask,
+                        riskCount,
+                        meRouter,
                         orderCommands,
                         r1ResultCodes,
                         r1BinaryEvents,
@@ -792,7 +793,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     private static final class RiskTwoStepHandler implements TwoStepMessageHandler {
 
         private final int shardId;
-        private final int meMask;
+        private final SymbolShardRouter meRouter;
         private final RiskEngine riskEngine;
         private final OrderCommand[] orderCommands;
         private final int orderCommandsMask;
@@ -807,7 +808,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         private long currentGroup = 0L;
 
         RiskTwoStepHandler(final int shardId,
-                           final int meMask,
+                           final SymbolShardRouter meRouter,
                            final RiskEngine riskEngine,
                            final OrderCommand[] orderCommands,
                            final ObjectColumn<CommandResultCode> r1Result,
@@ -816,7 +817,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                            final LongColumn[] mePrice,
                            final LongColumn[] meReserveBidPrice) {
             this.shardId = shardId;
-            this.meMask = meMask;
+            this.meRouter = meRouter;
             this.riskEngine = riskEngine;
             this.orderCommands = orderCommands;
             this.orderCommandsMask = orderCommands.length - 1;
@@ -946,7 +947,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     }
                 }
                 case ORDER_BOOK_REQUEST -> {
-                    final int m = OrderCommandFrame.readSymbol(buffer, index) & meMask;
+                    final int m = meRouter.shardOf(OrderCommandFrame.readSymbol(buffer, index));
                     final CommandResultCode res = meResultCodes[m].get(frameOrdinal);
                     if (res != CommandResultCode.SUCCESS) {
                         return;
@@ -974,7 +975,10 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     private static final class MatchingEngineHandler implements SimpleOrdinalMessageHandler {
 
         private final int shardId;
-        private final int meMask;
+        private final long symbolOwnerMask;
+        private final long symbolFastModC;
+        private final long symbolFastModLimit;
+        private final long symbolShardOffset;
         private final MatchingEngineRouter mer;
         private final OrderCommand[] orderCommands;
         private final int orderCommandsMask;
@@ -988,7 +992,6 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         private final OrderCommand meCmd = new StageCommand();
 
         MatchingEngineHandler(final int shardId,
-                              final int meMask,
                               final MatchingEngineRouter mer,
                               final OrderCommand[] orderCommands,
                               final ObjectColumn<CommandResultCode>[] r1ResultCodes,
@@ -998,7 +1001,10 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                               final LongColumn mePr,
                               final LongColumn meResBid) {
             this.shardId = shardId;
-            this.meMask = meMask;
+            this.symbolOwnerMask = mer.getSymbolOwnerMask();
+            this.symbolFastModC = mer.getSymbolFastModC();
+            this.symbolFastModLimit = this.symbolFastModC - 1L;
+            this.symbolShardOffset = mer.getSymbolShardOffset();
             this.mer = mer;
             this.orderCommands = orderCommands;
             this.orderCommandsMask = orderCommands.length - 1;
@@ -1023,12 +1029,12 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             switch (cmdType) {
                 case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
                     // decoded by R1 (with its risk check result for PLACE); results stay in the command for R2 and E
-                    if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) == shardId) {
+                    if (symbolOwnerMask == -1L || ownsSymbol(OrderCommandFrame.readSymbol(buffer, index))) {
                         mer.processOrder(frameOrdinal, orderCommands[(int) frameOrdinal & orderCommandsMask]);
                     }
                 }
                 case ORDER_BOOK_REQUEST -> {
-                    if ((OrderCommandFrame.readSymbol(buffer, index) & meMask) != shardId) {
+                    if (symbolOwnerMask != -1L && !ownsSymbol(OrderCommandFrame.readSymbol(buffer, index))) {
                         return;
                     }
                     OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, meCmd);
@@ -1078,13 +1084,21 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 }
             }
         }
+
+        private boolean ownsSymbol(final int symbol) {
+            final long mask = this.symbolOwnerMask;
+            if (mask != 0L) {
+                return ((mask >>> symbol) & 1L) != 0L;
+            }
+            return Long.compareUnsigned((Integer.toUnsignedLong(symbol) + symbolShardOffset) * symbolFastModC, symbolFastModLimit) <= 0;
+        }
     }
 
     private final class ResultsStageHandler implements SimpleOrdinalMessageHandler {
 
         private final ResultsHandler resultsHandler;
-        private final long r1Mask;
-        private final int meMask;
+        private final int riskCount;
+        private final SymbolShardRouter meRouter;
         private final OrderCommand[] orderCommands;
         private final int orderCommandsMask;
         private final ObjectColumn<CommandResultCode>[] r1ResultCodes;
@@ -1098,8 +1112,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         private final OrderCommand eCmd = new StageCommand();
 
         ResultsStageHandler(final ObjLongConsumer<OrderCommand> resultsConsumer,
-                            final long r1Mask,
-                            final int meMask,
+                            final int riskCount,
+                            final SymbolShardRouter meRouter,
                             final OrderCommand[] orderCommands,
                             final ObjectColumn<CommandResultCode>[] r1ResultCodes,
                             final ObjectColumn<MatcherTradeEvent>[] r1BinaryEvents,
@@ -1109,8 +1123,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                             final LongColumn[] mePrice,
                             final LongColumn[] meReserveBidPrice) {
             this.resultsHandler = new ResultsHandler(resultsConsumer);
-            this.r1Mask = r1Mask;
-            this.meMask = meMask;
+            this.riskCount = riskCount;
+            this.meRouter = meRouter;
             this.orderCommands = orderCommands;
             this.orderCommandsMask = orderCommands.length - 1;
             this.r1ResultCodes = r1ResultCodes;
@@ -1154,7 +1168,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, eCmd);
             switch (eCmd.command) {
                 case ORDER_BOOK_REQUEST -> {
-                    final int m = eCmd.symbol & meMask;
+                    final int m = meRouter.shardOf(eCmd.symbol);
                     eCmd.resultCode = meResultCodes[m].get(frameOrdinal);
                     eCmd.price = mePrice[m].get(frameOrdinal);
                     eCmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
@@ -1162,7 +1176,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     eCmd.marketData = meMarketData[m].getAndClear(frameOrdinal);
                 }
                 case ADD_USER, BALANCE_ADJUSTMENT, SUSPEND_USER, RESUME_USER, REMOVE_USER -> {
-                    final int r = r1Mask == 0L ? 0 : RiskEngine.uidShard(eCmd.uidHi, eCmd.uidLo, r1Mask);
+                    final int r = riskCount == 1 ? 0 : Sharding.uidShard(eCmd.uidHi, eCmd.uidLo, riskCount);
                     eCmd.resultCode = r1ResultCodes[r].get(frameOrdinal);
                 }
                 case BINARY_DATA_COMMAND -> {
