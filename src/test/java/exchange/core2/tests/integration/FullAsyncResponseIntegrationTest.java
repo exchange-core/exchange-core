@@ -89,6 +89,8 @@ class FullAsyncResponseIntegrationTest {
             assertTrue(before.containsKey(transfers));
             assertEquals(before.get(transfers), after.get(transfers));
             assertEquals(RISK_ENGINE, RISK_BINARY_CMD_PROCESSOR.moduleType);
+            assertEquals(0, RISK_SYMBOL_SPEC_PROVIDER.code);
+            assertEquals(2, RISK_BINARY_CMD_PROCESSOR.code);
         }
     }
 
