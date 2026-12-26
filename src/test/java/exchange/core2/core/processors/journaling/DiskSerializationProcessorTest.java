@@ -118,11 +118,20 @@ class DiskSerializationProcessorTest {
 
     @Test
     void incompleteLastRecordIsNotReplayedAndRemovedOnRecovery(@TempDir Path journalDirectory) throws IOException {
+        checkIncompleteRecord(journalDirectory, 20); // cut in the header
+    }
+
+    @Test
+    void incompleteUserIdDoesNotAdvanceTheReplaySequence(@TempDir Path journalDirectory) throws IOException {
+        checkIncompleteRecord(journalDirectory, ADD_USER_RECORD_LENGTH - 1);
+    }
+
+    private static void checkIncompleteRecord(Path journalDirectory, int partialLength) throws IOException {
         final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
         final Path file = writeThreeUsers(journalDirectory, compressor);
         final long completeLength = 2L * ADD_USER_RECORD_LENGTH;
         // a write cut by a crash
-        truncate(file, completeLength + 20);
+        truncate(file, completeLength + partialLength);
 
         final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
         final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
@@ -130,7 +139,7 @@ class DiskSerializationProcessorTest {
         assertEquals(2L, ring.getCursor());
         assertEquals(TestConstants.uidOf(2), ring.get(2L).getUid());
         // reading alone does not change the file
-        assertEquals(completeLength + 20, Files.size(file));
+        assertEquals(completeLength + partialLength, Files.size(file));
 
         // the recovery removes the incomplete record, because journaling goes on in the next file
         final var restart = createProcessor(journalDirectory, replay, compressor);

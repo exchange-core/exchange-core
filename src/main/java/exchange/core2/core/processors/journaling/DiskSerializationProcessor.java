@@ -694,9 +694,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 //                    log.debug("timestampNs={} eventsGroup={} serviceFlags={} cmdType={}", timestampNs, eventsGroup, serviceFlags, cmdType);
                 }
 
-                lastSeq.value = seq;
-
-//                log.debug("command seq={} {}", lastSeq, cmdType);
+//                log.debug("command seq={} {}", seq, cmdType);
 
                 if (debug) log.debug("eventsGroup={} serviceFlags={} cmdType={}", eventsGroup, serviceFlags, cmdType);
 
@@ -710,7 +708,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long price = jr.readLong(); // 8 bytes - can be compressed as delta
 
                     if (debug)
-                        log.debug("move order seq={} t={} orderId={} symbol={} uid={} price={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price);
+                        log.debug("move order seq={} t={} orderId={} symbol={} uid={} price={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price);
 
                     api.moveOrder(serviceFlags, eventsGroup, timestampNs, price, orderIdHi, orderIdLo, symbol, uidHi, uidLo);
 
@@ -723,7 +721,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long orderIdLo = jr.readLong();
 
                     if (debug)
-                        log.debug("cancel order seq={} t={} orderId={} symbol={} uid={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo));
+                        log.debug("cancel order seq={} t={} orderId={} symbol={} uid={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo));
 
                     api.cancelOrder(serviceFlags, eventsGroup, timestampNs, orderIdHi, orderIdLo, symbol, uidHi, uidLo);
 
@@ -737,7 +735,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long reduceSize = jr.readLong(); // 8 bytes - can be compressed as low value
 
                     if (debug)
-                        log.debug("reduce order seq={} t={} orderId={} symbol={} uid={} reduceSize={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), reduceSize);
+                        log.debug("reduce order seq={} t={} orderId={} symbol={} uid={} reduceSize={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), reduceSize);
 
                     api.reduceOrder(serviceFlags, eventsGroup, timestampNs, reduceSize, orderIdHi, orderIdLo, symbol, uidHi, uidLo);
 
@@ -761,7 +759,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long expireAt = (actionAndType & PLACE_ORDER_EXPIRE_AT_FLAG) != 0 ? jr.readLong() : 0L;
 
                     if (debug)
-                        log.debug("place order seq={} t={} orderId={} symbol={} uid={} price={} reserveBidPrice={} size={} userCookie={} {}/{} actionAndType={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price, reservedBidPrice, size, userCookie, orderAction, orderType, actionAndType);
+                        log.debug("place order seq={} t={} orderId={} symbol={} uid={} price={} reserveBidPrice={} size={} userCookie={} {}/{} actionAndType={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price, reservedBidPrice, size, userCookie, orderAction, orderType, actionAndType);
 
                     api.placeNewOrder(serviceFlags, eventsGroup, timestampNs, orderIdHi, orderIdLo, userCookie, price,
                             reservedBidPrice, size, orderAction, orderType, symbol, uidHi, uidLo, orderTakerFee, orderMakerFee,
@@ -777,7 +775,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final BalanceAdjustmentType adjustmentType = BalanceAdjustmentType.of(jr.readByte()); // 1 byte (adjustment or suspend)
 
                     if (debug)
-                        log.debug("balanceAdjustment seq={}  {} uid:{} curre:{}", lastSeq, timestampNs, new UUID(uidHi, uidLo), currency);
+                        log.debug("balanceAdjustment seq={}  {} uid:{} curre:{}", seq, timestampNs, new UUID(uidHi, uidLo), currency);
 
                     final int replayFlags = amount < 0 && cmd != WITHDRAWAL_WITH_MARGIN_CHECK
                             ? serviceFlags | OrderCommand.LEGACY_WITHDRAWAL_REPLAY : serviceFlags;
@@ -788,7 +786,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("add user  seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("add user  seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.createUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -797,7 +795,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("suspend user seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("suspend user seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.suspendUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -806,7 +804,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("resume user seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("resume user seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.resumeUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -815,7 +813,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("remove user seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("remove user seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.removeUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -830,7 +828,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long word5 = jr.readLong(); // 8 bytes word5
 
                     if (debug)
-                        log.debug("binary data seq={} t:{} {}", lastSeq, timestampNs, String.format("f=%d word0=%X word1=%X word2=%X word3=%X word4=%X", lastFlag, word0, word1, word2, word3, word4));
+                        log.debug("binary data seq={} t:{} {}", seq, timestampNs, String.format("f=%d word0=%X word1=%X word2=%X word3=%X word4=%X", lastFlag, word0, word1, word2, word3, word4));
 
                     api.binaryData(serviceFlags, eventsGroup, timestampNs, lastFlag, word0, word1, word2, word3, word4, word5);
 
@@ -844,6 +842,9 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
                     throw new IllegalStateException("unexpected command");
                 }
+
+                // A complete header can still be followed by a truncated payload.
+                lastSeq.value = seq;
             }
         }
 
