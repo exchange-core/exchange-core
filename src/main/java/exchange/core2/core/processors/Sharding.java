@@ -57,15 +57,23 @@ public final class Sharding {
     }
 
     /**
-     * Maps a 128-bit user UUID to a risk shard in {@code [0, numShards)} using one 64-bit Fibonacci multiply
-     * and Lemire's 64-bit fast range.
+     * Maps a 128-bit user UUID to a risk shard in {@code [0, numShards)}:
+     * <ul>
+     *     <li>powers of two: {@code (((uidHi ^ uidLo) * UID_FIB_MULT) >>> 32) & (numShards - 1)}
+     *         (preserving exact compatibility with existing power-of-two snapshots);</li>
+     *     <li>non-powers of two: Lemire's 64-bit fast range {@code Math.unsignedMultiplyHigh(h, numShards)}.</li>
+     * </ul>
      */
-    public static int uidShard(final long uidHi, final long uidLo, final int numShards) {
-        return (int) Math.unsignedMultiplyHigh((uidHi ^ uidLo) * UID_FIB_MULT, numShards);
+    public static int uidShardForCount(final long uidHi, final long uidLo, final int numShards) {
+        final long h = (uidHi ^ uidLo) * UID_FIB_MULT;
+        if (Integer.bitCount(numShards) == 1) {
+            return (int) ((h >>> 32) & (numShards - 1));
+        }
+        return (int) Math.unsignedMultiplyHigh(h, numShards);
     }
 
     /**
-     * Lower unsigned 64-bit hash bound {@code ceil(shardId * 2^64 / numShards)} matching {@link #uidShard}.
+     * Lower unsigned 64-bit hash bound {@code ceil(shardId * 2^64 / numShards)} for non-power-of-two fast range.
      */
     public static long uidLo64(final int shardId, final int numShards) {
         validateShard(shardId, numShards);
@@ -79,7 +87,7 @@ public final class Sharding {
     }
 
     /**
-     * Inclusive unsigned 64-bit interval width {@code hi64 - lo64 - 1} matching {@link #uidShard}.
+     * Inclusive unsigned 64-bit interval width {@code hi64 - lo64 - 1} for non-power-of-two fast range.
      */
     public static long uidMaxOffset64(final int shardId, final int numShards) {
         validateShard(shardId, numShards);

@@ -1176,7 +1176,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     eCmd.marketData = meMarketData[m].getAndClear(frameOrdinal);
                 }
                 case ADD_USER, BALANCE_ADJUSTMENT, SUSPEND_USER, RESUME_USER, REMOVE_USER -> {
-                    final int r = riskCount == 1 ? 0 : Sharding.uidShard(eCmd.uidHi, eCmd.uidLo, riskCount);
+                    final int r = riskCount == 1 ? 0 : Sharding.uidShardForCount(eCmd.uidHi, eCmd.uidLo, riskCount);
                     eCmd.resultCode = r1ResultCodes[r].get(frameOrdinal);
                 }
                 case BINARY_DATA_COMMAND -> {

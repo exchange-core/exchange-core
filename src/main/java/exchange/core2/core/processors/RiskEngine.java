@@ -78,7 +78,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
     // sharding by uid (inline primitive fields: zero indirection / zero invokeinterface on hot path)
     private final int shardId;
     private final long shardMask;
-    private final boolean singleShard;
+    private final boolean pow2Shards;
     private final long uidLo64;
     private final long uidMaxOffset64;
 
@@ -107,7 +107,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
         this.shardId = shardId;
         this.shardMask = numShards - 1;
-        this.singleShard = numShardsInt == 1;
+        this.pow2Shards = Integer.bitCount(numShardsInt) == 1;
         this.uidLo64 = Sharding.uidLo64(shardId, numShardsInt);
         this.uidMaxOffset64 = Sharding.uidMaxOffset64(shardId, numShardsInt);
         this.serializationProcessor = serializationProcessor;
@@ -418,13 +418,34 @@ public final class RiskEngine implements WriteBytesMarshallable {
     }
 
     public boolean uidForThisHandler(final long uidHi, final long uidLo) {
-        return singleShard
-                || Long.compareUnsigned(((uidHi ^ uidLo) * Sharding.UID_FIB_MULT) - uidLo64, uidMaxOffset64) <= 0;
+        if (shardMask == 0L) {
+            return true;
+        }
+        final long h = (uidHi ^ uidLo) * Sharding.UID_FIB_MULT;
+        if (pow2Shards) {
+            return ((h >>> 32) & shardMask) == shardId;
+        }
+        return Long.compareUnsigned(h - uidLo64, uidMaxOffset64) <= 0;
     }
 
     /**
-     * Risk engine shard of a user: the two halves of its UUID mixed by one multiplication and mapped via fast range,
-     * so random (v4), time-ordered (v7) and sequential UUIDs spread alike across any number of shards.
+     * Risk engine shard of a user for a power-of-two shard count, taking a bitmask ({@code numShards - 1}).
+     *
+     * @param uidHi     user UUID, most significant bits
+     * @param uidLo     user UUID, least significant bits
+     * @param shardMask number of shards - 1 (a power of two - 1)
+     * @return shard id
+     * @deprecated Use {@link #uidShardForCount(long, long, int)}, which supports any shard count {@code >= 1}.
+     */
+    @Deprecated
+    public static int uidShard(final long uidHi, final long uidLo, final long shardMask) {
+        return (int) ((((uidHi ^ uidLo) * Sharding.UID_FIB_MULT) >>> 32) & shardMask);
+    }
+
+    /**
+     * Risk engine shard of a user across {@code numShards} shards ({@code >= 1}): the two halves of its UUID
+     * mixed by one multiplication, using {@code (h >>> 32) & (numShards - 1)} for powers of two (preserving
+     * compatibility with existing snapshots) and 64-bit fast range for non-power-of-two counts.
      * Snapshots and journals depend on it: it must not change between JVMs or versions.
      *
      * @param uidHi     user UUID, most significant bits
@@ -432,8 +453,8 @@ public final class RiskEngine implements WriteBytesMarshallable {
      * @param numShards total number of risk engine shards ({@code >= 1})
      * @return shard id
      */
-    public static int uidShard(final long uidHi, final long uidLo, final int numShards) {
-        return Sharding.uidShard(uidHi, uidLo, numShards);
+    public static int uidShardForCount(final long uidHi, final long uidLo, final int numShards) {
+        return Sharding.uidShardForCount(uidHi, uidLo, numShards);
     }
 
     private CommandResultCode placeOrderRiskCheck(final OrderCommand cmd) {

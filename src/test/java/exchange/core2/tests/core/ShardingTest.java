@@ -15,16 +15,42 @@
  */
 package exchange.core2.tests.core;
 
+import exchange.core2.core.ExchangeApi;
+import exchange.core2.core.common.BalanceAdjustmentType;
+import exchange.core2.core.common.CoreWaitStrategy;
+import exchange.core2.core.common.api.ApiAddUser;
+import exchange.core2.core.common.api.ApiAdjustUserBalance;
+import exchange.core2.core.common.api.reports.SingleUserReportQuery;
+import exchange.core2.core.common.api.reports.SingleUserReportResult;
+import exchange.core2.core.common.api.reports.TotalCurrencyBalanceReportResult;
+import exchange.core2.core.common.cmd.CommandResultCode;
+import exchange.core2.core.common.config.ExchangeConfiguration;
+import exchange.core2.core.common.config.InitialStateConfiguration;
+import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PipelineType;
+import exchange.core2.core.common.config.SerializationConfiguration;
+import exchange.core2.core.orderbook.IOrderBook;
+import exchange.core2.core.orderbook.OrderBookDirectImpl;
+import exchange.core2.core.processors.MatchingEngineRouter;
 import exchange.core2.core.processors.RiskEngine;
+import exchange.core2.core.processors.SharedPool;
 import exchange.core2.core.processors.Sharding;
 import exchange.core2.core.processors.SymbolShardRouter;
+import exchange.core2.core.processors.journaling.DiskSerializationProcessor;
+import exchange.core2.core.processors.journaling.DiskSerializationProcessorConfiguration;
+import exchange.core2.core.processors.journaling.ISerializationProcessor;
+import exchange.core2.tests.util.ExchangeTestContainer;
 import exchange.core2.tests.util.TestConstants;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Random;
 import java.util.UUID;
 
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -42,6 +68,116 @@ class ShardingTest {
             x *= 2L - a * x;
         }
         return x;
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void deprecatedUidShardPreservesLegacyContract() {
+        // Source-level int mask must still resolve to deprecated uidShard(long, long, long)
+        assertEquals(1, RiskEngine.uidShard(0L, 1L, 2 - 1));
+        // Hardcoded master shard placement for new UUID(0, 3) with 2 RE shards (shardMask = 1L)
+        assertEquals(0, RiskEngine.uidShard(0L, 3L, 1L));
+        assertEquals(0, RiskEngine.uidShardForCount(0L, 3L, 2));
+
+        final Random rnd = new Random(77L);
+        for (final int n : new int[]{1, 2, 4, 8, 16, 32, 64}) {
+            final long mask = n - 1L;
+            for (int i = 0; i < 2_000; i++) {
+                final long hi = i < 10 ? 0L : rnd.nextLong();
+                final long lo = i < 10 ? i : rnd.nextLong();
+                final int legacy = (int) ((((hi ^ lo) * 0x9E3779B97F4A7C15L) >>> 32) & mask);
+                assertEquals(legacy, RiskEngine.uidShard(hi, lo, mask));
+                assertEquals(legacy, RiskEngine.uidShardForCount(hi, lo, n));
+            }
+        }
+    }
+
+    @Test
+    void restoresLegacyMasterSnapshotWithTwoRiskShards(@TempDir final Path tempDir) throws Exception {
+        // Cross-version regression test: place new UUID(0, 3) with balance 100 directly in RE shard 0
+        // (its exact shard under master's power-of-two formula (((0 ^ 3) * FIB) >>> 32) & 1 == 0),
+        // bypassing RiskEngine routing during snapshot write, then restore and verify full operations.
+        final UUID uid = new UUID(0L, 3L);
+        final int currency = 100;
+        final int legacyShard = 0;
+        final String exchangeId = "LEGACY_SNAP_2RE";
+        final long snapshotId = 1_000L;
+
+        final Path storageDir = tempDir.resolve("snap");
+        Files.createDirectories(storageDir);
+
+        final DiskSerializationProcessorConfiguration diskCfg = DiskSerializationProcessorConfiguration.builder()
+                .storageFolder(storageDir.toString())
+                .snapshotLz4CompressorFactory(DiskSerializationProcessorConfiguration.LZ4_FAST)
+                .journalFileMaxSize(128L * 1024 * 1024)
+                .journalBufferSize(64 * 1024)
+                .journalBatchCompressThreshold(2048)
+                .journalLz4CompressorFactory(DiskSerializationProcessorConfiguration.LZ4_FAST)
+                .build();
+        final SerializationConfiguration serCfg = SerializationConfiguration.builder()
+                .enableJournaling(false)
+                .serializationProcessorFactory(cfg -> new DiskSerializationProcessor(cfg, diskCfg))
+                .build();
+        final PerformanceConfiguration writePerf = PerformanceConfiguration.baseBuilder()
+                .matchingEnginesNum(1)
+                .riskEnginesNum(2)
+                .waitStrategy(CoreWaitStrategy.BLOCKING)
+                .orderBookFactory((IOrderBook.ConfiguredOrderBookFactory) OrderBookDirectImpl::new)
+                .build();
+        final ExchangeConfiguration writeCfg = ExchangeConfiguration.defaultBuilder()
+                .initStateCfg(InitialStateConfiguration.cleanStart(exchangeId))
+                .performanceCfg(writePerf)
+                .serializationCfg(serCfg)
+                .build();
+
+        final DiskSerializationProcessor writer = new DiskSerializationProcessor(writeCfg, diskCfg);
+        final SharedPool pool = new SharedPool(64, 16, 1);
+        final MatchingEngineRouter me0 = new MatchingEngineRouter(
+                0, 1, writer, writePerf.getOrderBookFactory(), pool, writeCfg);
+        final RiskEngine re0 = new RiskEngine(0, 2, writer, pool, writeCfg);
+        final RiskEngine re1 = new RiskEngine(1, 2, writer, pool, writeCfg);
+
+        // Populate master's owner shard (RE0) directly without invoking uidForThisHandler
+        final RiskEngine ownerRe = legacyShard == 0 ? re0 : re1;
+        assertTrue(ownerRe.getUserProfileService().addEmptyUserProfile(uid.getMostSignificantBits(), uid.getLeastSignificantBits()));
+        assertEquals(CommandResultCode.SUCCESS,
+                ownerRe.getUserProfileService().balanceAdjustment(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), currency, 100L, 1L));
+        ownerRe.getAdjustments().addToValue(currency, -100L);
+
+        assertTrue(writer.storeData(snapshotId, 1L, 1L, ISerializationProcessor.SerializedModuleType.MATCHING_ENGINE_ROUTER, 0, me0));
+        assertTrue(writer.storeData(snapshotId, 1L, 1L, ISerializationProcessor.SerializedModuleType.RISK_ENGINE, 0, re0));
+        assertTrue(writer.storeData(snapshotId, 1L, 1L, ISerializationProcessor.SerializedModuleType.RISK_ENGINE, 1, re1));
+
+        for (final PipelineType pipelineType : new PipelineType[]{PipelineType.DISRUPTOR, PipelineType.REVELATOR}) {
+            final PerformanceConfiguration readPerf = PerformanceConfiguration.baseBuilder()
+                    .pipelineType(pipelineType)
+                    .matchingEnginesNum(1)
+                    .riskEnginesNum(2)
+                    .waitStrategy(CoreWaitStrategy.BLOCKING)
+                    .orderBookFactory((IOrderBook.ConfiguredOrderBookFactory) OrderBookDirectImpl::new)
+                    .build();
+            final InitialStateConfiguration loadCfg = InitialStateConfiguration.fromSnapshotOnly(exchangeId, snapshotId, 0L);
+
+            try (ExchangeTestContainer restored = ExchangeTestContainer.create(readPerf, loadCfg, serCfg)) {
+                final ExchangeApi api = restored.getApi();
+
+                final SingleUserReportResult profile = api.processReport(new SingleUserReportQuery(uid), 1).get(5, SECONDS);
+                assertEquals(SingleUserReportResult.QueryExecutionStatus.OK, profile.getQueryExecutionStatus(),
+                        pipelineType + ": user profile must be found on legacy shard");
+                assertEquals(100L, profile.getAccounts().get(currency));
+
+                assertEquals(CommandResultCode.SUCCESS, api.submitCommandAsync(ApiAdjustUserBalance.builder()
+                        .uid(uid).currency(currency).amount(-1L).transactionId(2L)
+                        .adjustmentType(BalanceAdjustmentType.ADJUSTMENT).build()).get(5, SECONDS));
+
+                assertEquals(CommandResultCode.USER_MGMT_USER_ALREADY_EXISTS, api.submitCommandAsync(
+                        ApiAddUser.builder().uid(uid).build()).get(5, SECONDS));
+
+                final TotalCurrencyBalanceReportResult totals = restored.totalBalanceReport();
+                assertTrue(totals.isGlobalBalancesAllZero());
+                assertEquals(99L, totals.getAccountBalances().get(currency));
+            }
+        }
     }
 
     @Test
@@ -69,7 +205,7 @@ class ShardingTest {
             }
 
             // Special long edge values
-            final long[] edges = {0L, 1L, -1L, Long.MIN_VALUE, Long.MAX_VALUE, 0x1234_5678_9ABC_DEF0L};
+            final long[] edges = {0L, 1L, 3L, -1L, Long.MIN_VALUE, Long.MAX_VALUE, 0x1234_5678_9ABC_DEF0L};
             for (final long hi : edges) {
                 for (final long loVal : edges) {
                     assertUidPartition(hi, loVal, n, lo, maxOffset);
@@ -92,7 +228,7 @@ class ShardingTest {
             final int[] counts = new int[n];
             for (int i = 0; i < total; i++) {
                 final UUID uid = TestConstants.uidOf(i);
-                counts[RiskEngine.uidShard(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), n)]++;
+                counts[RiskEngine.uidShardForCount(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), n)]++;
             }
             final double expected = (double) total / n;
             for (int s = 0; s < n; s++) {
@@ -170,12 +306,21 @@ class ShardingTest {
                                            final int n,
                                            final long[] lo,
                                            final long[] maxOffset) {
-        final int routed = RiskEngine.uidShard(uidHi, uidLo, n);
+        final int routed = RiskEngine.uidShardForCount(uidHi, uidLo, n);
         assertTrue(routed >= 0 && routed < n, "routed out of range: " + routed);
+        final boolean pow2 = Integer.bitCount(n) == 1;
+        final long mask = n - 1L;
         final long h = (uidHi ^ uidLo) * Sharding.UID_FIB_MULT;
         int owners = 0;
         for (int s = 0; s < n; s++) {
-            final boolean owns = (n == 1) || Long.compareUnsigned(h - lo[s], maxOffset[s]) <= 0;
+            final boolean owns;
+            if (n == 1) {
+                owns = true;
+            } else if (pow2) {
+                owns = ((h >>> 32) & mask) == s;
+            } else {
+                owns = Long.compareUnsigned(h - lo[s], maxOffset[s]) <= 0;
+            }
             assertEquals(s == routed, owns,
                     "Mismatch for n=" + n + " s=" + s + " routed=" + routed + " uid=(" + uidHi + "," + uidLo + ")");
             if (owns) {

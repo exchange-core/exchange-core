@@ -241,7 +241,7 @@ public abstract class ITRemoveSymbol {
         final List<UUID> users = new ArrayList<>();
         for (long n = 2_000_000; users.size() < count; n++) {
             final UUID uid = TestConstants.uidOf(n);
-            if (RiskEngine.uidShard(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), numShards) == lastShard) {
+            if (RiskEngine.uidShardForCount(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), numShards) == lastShard) {
                 users.add(uid);
             }
         }
