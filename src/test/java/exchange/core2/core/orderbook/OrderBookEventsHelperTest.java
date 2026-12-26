@@ -52,16 +52,18 @@ class OrderBookEventsHelperTest {
         final var cmd = new OrderCommand();
         cmd.matcherEvent = first;
 
-        final var sections = OrderBookEventsHelper.deserializeEvents(cmd);
-        try {
-            assertEquals(List.of(2, 7), List.copyOf(sections.keySet()));
-            assertArrayEquals(other, sections.get(2).bytes().toByteArray());
-            assertArrayEquals(payload.array(), sections.get(7).bytes().toByteArray());
-            assertSame(first, cmd.matcherEvent);
-            assertSame(middle, first.nextEvent);
-            assertSame(last, middle.nextEvent);
-        } finally {
-            sections.values().forEach(wire -> wire.bytes().releaseLast());
+        for (int read = 0; read < 2; read++) {
+            final var sections = OrderBookEventsHelper.deserializeEvents(cmd);
+            try {
+                assertEquals(List.of(2, 7), List.copyOf(sections.keySet()));
+                assertArrayEquals(other, sections.get(2).bytes().toByteArray());
+                assertArrayEquals(payload.array(), sections.get(7).bytes().toByteArray());
+                assertSame(first, cmd.matcherEvent);
+                assertSame(middle, first.nextEvent);
+                assertSame(last, middle.nextEvent);
+            } finally {
+                sections.values().forEach(wire -> wire.bytes().releaseLast());
+            }
         }
     }
 
