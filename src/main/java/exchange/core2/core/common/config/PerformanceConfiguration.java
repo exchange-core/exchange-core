@@ -175,11 +175,12 @@ public final class PerformanceConfiguration {
 
     /**
      * The highest rate at which latency stays bounded: busy-spin threads as {@link #latencyPerformanceBuilder()},
-     * four matching engine shards for a load spread over several symbols, and large command groups (4096 commands or
-     * 100 us) that cut the hand-offs between the pipeline stages. The groups cost latency: the median at high rates is
-     * tens of microseconds. Six pipeline threads (one risk engine, four matching engines, results) plus the publisher.
-     * For lower latency below the limit, set the groups of {@link #latencyPerformanceBuilder()} (256 commands or
-     * 10 us) on the returned builder: about 4% lower limit on an EPYC 9R05, 15% on a Xeon Gold 6244.
+     * four matching engine shards for a load spread over several symbols, and command groups of 512 commands or 100 us.
+     * R2 of a group runs after its last command, on the thread of R1, so the group size sets the median at high rates:
+     * on an EPYC 9R05 it is about 9 us at 20M/s, and 36-40 us with groups of 4096. Both hold 24-25M/s, the difference
+     * is within the spread between JVMs. A shorter time limit gains nothing: at low rates the median is the same, and
+     * near the limit the publisher then checks the progress of the matching engines more often and handles 3M/s less.
+     * Six pipeline threads (one risk engine, four matching engines, results) plus the publisher.
      */
     public static PerformanceConfigurationBuilder latencyThroughputPerformanceBuilder() {
 
@@ -187,7 +188,7 @@ public final class PerformanceConfiguration {
                 .ringBufferSize(16 * 1024)
                 .matchingEnginesNum(4)
                 .riskEnginesNum(1)
-                .msgsInGroupLimit(4_096)
+                .msgsInGroupLimit(512)
                 .maxGroupDurationNs(100_000)
                 .sendL2ForEveryCmd(false)
                 .l2RefreshDepth(8)

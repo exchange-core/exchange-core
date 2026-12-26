@@ -103,10 +103,18 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     // Measured on a Xeon Gold 6244 with 1 risk and 1 matching engine, saturated. Risk: ME gets work soon after a group
     // boundary; 4 and 1 are slower than 16, 256 is slower too.
     private static final int RISK_RELEASE_EVERY = 16;
-    // Matching: a quarter of a group, at most this. With groups of 256 it is 64: 7.0 MT/s, 6.5 with 256 and 6.1 with 16,
+    // Matching: this many with groups of 512 and more. On an EPYC 9R05 with 4 matching engines, groups of 512 or 100 us
+    // and 25-26M/s offered, 25.1M/s go through with 256 and 23.2M/s with 128.
+    private static final int MATCHING_RELEASE_EVERY_MAX = 256;
+    // Shorter groups: a quarter of the group. With groups of 256 it is 64: 7.0 MT/s, 6.5 with 256 and 6.1 with 16,
     // probably because results and R2 follow ME too closely then and take its cache lines (measured when ME wrote order
     // results to columns).
-    private static final int MATCHING_RELEASE_EVERY_MAX = 256;
+    private static final int MATCHING_SHORT_GROUP = 512;
+
+    /** @return commands a matching engine handles before it lets the next stages have them, see above */
+    static int matchingReleaseEvery(final int msgsInGroupLimit) {
+        return msgsInGroupLimit < MATCHING_SHORT_GROUP ? Math.max(1, msgsInGroupLimit / 4) : MATCHING_RELEASE_EVERY_MAX;
+    }
 
     private final int logicalRingBufferSize;
     private final Revelator revelator;
@@ -254,8 +262,8 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         final int maxReleaseEvery = Math.max(1, (capacityLongs >>> 2) / OrderCommandFrame.FRAME_LONGS);
         final int riskReleaseEveryLongs =
                 Math.min(RISK_RELEASE_EVERY, maxReleaseEvery) * OrderCommandFrame.FRAME_LONGS;
-        final int matchingReleaseEveryLongs = Math.min(maxReleaseEvery,
-                Math.clamp(msgsInGroupLimit / 4, 1, MATCHING_RELEASE_EVERY_MAX)) * OrderCommandFrame.FRAME_LONGS;
+        final int matchingReleaseEveryLongs =
+                Math.min(matchingReleaseEvery(msgsInGroupLimit), maxReleaseEvery) * OrderCommandFrame.FRAME_LONGS;
         final int maxGroupLongs = capacityLongs - (capacityLongs >>> 2);
 
         final TwoStepFlowProcessor[] riskProcessors = new TwoStepFlowProcessor[riskCount];

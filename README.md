@@ -66,45 +66,47 @@ exchange-core master 4ef13a9 (December 2026) on Oracle JDK 26:
 - 15.4M operations per second with a single order book (`PerfThroughput#testThroughputMargin`).
 - Throughput tests submit pre-generated commands from one thread as fast as the pipeline takes them
   (median of iterations, three JVMs each).
-- **24.6M operations per second with p99 under 1ms** on four order books with the `latencyThroughput` profile
-  (the median of three JVMs; the other two hold 23.5M and 26.3M). The median latency stays at about 4µs up to 15M:
+- **23.4M operations per second with p99 under 1ms** on four order books with the `latencyThroughput` profile
+  (the lower of the two middle JVMs of six, they hold from 22.7M to 24.9M). The median latency is about 0.6µs at 1M,
+  2µs at 8M and 9µs at 20M:
 
 |rate|50.0%|90.0%|95.0%|99.0%|99.9%|99.99%|worst|
 |----|-----|-----|-----|-----|-----|------|-----|
-|   1M|4.1µs|6.0µs|6.3µs|7.4µs|10.2µs|32µs|177µs|
-|   4M|3.7µs|4.6µs|9.5µs|10.7µs|14.5µs|24.1µs|42µs|
-|   8M|3.9µs|11.3µs|14.6µs|17.2µs|24.8µs|42µs|49µs|
-|  16M|10.1µs|61µs|66µs|81µs|350µs|389µs|395µs|
-|  20M|31µs|59µs|62µs|358µs|516µs|541µs|541µs|
-|24.6M|54µs|125µs|553µs|786µs|815µs|819µs|823µs|
+|   1M|0.68µs|0.8µs|0.87µs|2.74µs|5.9µs|16.0µs|33µs|
+|   4M|0.8µs|1.32µs|4.4µs|7.2µs|10.4µs|22.5µs|39µs|
+|   8M|1.94µs|6.3µs|8.2µs|9.9µs|15.2µs|46µs|59µs|
+|  16M|4.6µs|10.0µs|10.9µs|63µs|338µs|358µs|365µs|
+|  20M|8.4µs|11.8µs|13.7µs|391µs|518µs|524µs|528µs|
+|  23M|10.4µs|397µs|485µs|668µs|684µs|688µs|688µs|
+|23.4M|10.5µs|19.5µs|330µs|655µs|672µs|676µs|676µs|
 
 ![Latency percentiles, latencyThroughput profile, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-latency-throughput-percentiles.png)
 
-p50 and p99 against the offered load, from 1M in 0.1M steps (median of three JVMs at each step):
+p50 and p99 against the offered load, from 1M in 0.1M steps (median of six JVMs at each step):
 
 ![Latency vs offered load, latencyThroughput profile, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-latency-throughput-load.png)
 
 Benchmark configuration:
 - `PerformanceConfiguration.latencyThroughputPerformanceBuilder()`: one risk engine, four matching engine shards,
-  command groups of up to 4096 commands or 100µs (`PerfLatency#testLatencyThroughput`).
+  command groups of up to 512 commands or 100µs (`PerfLatency#testLatencyThroughput`).
 - Four order books of equal load, one per matching engine shard, margin trading.
 - 3,000,000 inbound messages per rate are distributed as follows: 9% GTC orders, 3% IOC orders, 6% cancel commands, 82% move commands. About 6% of all messages are triggering one or more trades.
 - 1,000 active user accounts.
 - A prefill target of 1,000 limit orders, shared equally by the four order books.
-- Orders arrive encoded in batches of 32 (`ExchangeApi.submitEncodedOrders`), and all orders of a batch share one
-  arrival time, as the orders of one network packet or FPGA frame do. Most of the 4µs median is the wait behind the
-  earlier orders of the same batch.
-- Test data is not bursty beyond the batches: constant interval between batches (1.3~32µs depending on target throughput).
+- Every order has its own arrival time, at a constant interval (43ns~1µs depending on target throughput). The
+  publishing thread sends all orders that have arrived by now encoded in one call, at most 32
+  (`ExchangeApi.submitEncodedOrders`): single orders at low rates, batches when it is behind.
 - Latency results are only for risk processing and orders matching. Other stuff like network interface latency, IPC, journaling is not included.
 - BBO prices are not changing significantly throughout the test. No avalanche orders.
 - No coordinated omission effect for latency benchmark. Any processing delay affects measurements for next following messages.
 - GC is triggered prior/after running every benchmark cycle (3,000,000 messages).
 - Busy-spin waiting. The pipeline threads are pinned to cores of one L3 domain (`-Daffinity.reserved`), the publishing thread runs on other cores.
 - Ubuntu 22.04, kernel 6.8, no CPU isolation, 1 kHz timer tick. Oracle JDK 26.0.2.1, G1 with a 24 GB heap.
-- The table and the percentiles chart are of the median JVM. The limit is the last rate before p99 first passes 1ms;
-  above it the queue grows and latency goes to milliseconds.
-- For lower latency below the limit, set the groups of the latency profile (256 commands or 10µs) on the builder.
-  On this instance the limit then drops by about 4%, and p50 at 20M falls to about 7µs.
+- The table and the percentiles chart are of the JVM that holds 23.4M. The limit is the last rate before p99 passes 1ms
+  at two rates in a row; above it the queue grows and latency goes to milliseconds.
+- A single rate below the limit can pass 1ms too: about twice in 211 rates everything stops for 2ms, at any load and
+  with any group size. It is not GC, probably the virtual machine. From about 12M such a stop delays more than 1% of
+  the 3,000,000 messages.
 
 ## Features
 - HFT optimized. Priority is a limit-order-move operation mean latency (currently ~0.5µs). Cancel operation takes ~0.7µs, placing new order ~1.0µs;
