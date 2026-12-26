@@ -52,6 +52,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.function.IntPredicate;
 import java.util.stream.IntStream;
 
 public class LatencyTestsModule {
@@ -77,11 +78,26 @@ public class LatencyTestsModule {
     /** Offered rates of the measured sweep, commands/s, comma separated; overrides the rates of the test. */
     private static final int[] SWEEP_RATES = parseRates(System.getProperty("perf.latency.rates"));
 
-    /** Orders per batch, overrides the batch of the test: 0 submits command objects one by one. */
+    /** Largest batch, overrides the batch of the test: 0 submits command objects one by one. */
     private static final int BATCH = Integer.getInteger("perf.latency.batch", -1);
 
-    /** Offered rate of the warmup cycles, commands/s. */
-    private static final int WARMUP_RATE = Integer.getInteger("perf.latency.warmupRate", 1_000_000);
+    /**
+     * Offered rates of the warmup cycles, commands/s, comma separated and used in turn. A low and a high rate together
+     * warm up both ways the code runs: single orders and full batches.
+     */
+    private static final int[] WARMUP_RATES = parseRates(System.getProperty("perf.latency.warmupRate", "1000000"));
+
+    /** Pause after the System.gc() between two rates, ms. */
+    private static final int GC_PAUSE_MS = Integer.getInteger("perf.latency.gcPauseMs", 500);
+
+    /**
+     * If true, the sweep rates are a coarse grid: at the first rate with p99 of 1 ms or more, the rates between the last
+     * good one and this one are measured in 100K steps. The sweep ends after two such rates of the grid in a row, so a
+     * single stall does not end it.
+     */
+    private static final boolean REFINE = Boolean.getBoolean("perf.latency.refine");
+
+    private static final long REFINE_P99_NS = 1_000_000;
 
     /** If set, every measured rate writes its histogram to {@code <dir>/<rate>.csv} as {@code latency_ns,count}. */
     private static final String HISTOGRAM_DIR = System.getProperty("perf.latency.histogramDir");
@@ -122,9 +138,10 @@ public class LatencyTestsModule {
      * after the given rates or once the median latency reaches 10 ms.
      *
      * @param rates offered rates, commands/s; null for 200K, 300K, ... in 100K steps
-     * @param batch 0 submits command objects one by one, each at its own planned time; N submits the orders encoded,
-     *              N per {@link ExchangeApi#submitEncodedOrders} call, and all N arrive at once: they share the
-     *              planned time of their batch, as orders in one network packet or FPGA frame do
+     * @param batch 0 submits command objects one by one; N submits the orders encoded, all that are due by now and at
+     *              most N per {@link ExchangeApi#submitEncodedOrders} call, as a network reader sends whatever has
+     *              arrived. Batches are single orders at low rates and grow when the publisher is behind. Every order
+     *              has its own planned time in both cases.
      */
     public static void latencyTestImpl(final PerformanceConfiguration performanceCfg,
                                        final TestDataParameters testDataParameters,
@@ -135,7 +152,7 @@ public class LatencyTestsModule {
                                        final int batch) {
 
         final int[] sweepRates = SWEEP_RATES != null ? SWEEP_RATES : rates;
-        final int ordersPerBatch = BATCH >= 0 ? BATCH : batch;
+        final int maxBatch = BATCH >= 0 ? BATCH : batch;
         final int firstTps = sweepRates != null ? sweepRates[0] : 200_000;
         final int targetTpsStep = 100_000;
 
@@ -148,10 +165,12 @@ public class LatencyTestsModule {
             final List<ApiCommand> benchmarkCommands = genResult.getApiCommandsBenchmark().join();
             final long[] plannedNs = new long[benchmarkCommands.size()];
             final Histogram histogram = new Histogram(Integer.MAX_VALUE, 2);
-            final long[] frames = ordersPerBatch > 0 ? ExchangeApi.encodeOrders(benchmarkCommands) : null;
+            final long[] frames = maxBatch > 0 ? ExchangeApi.encodeOrders(benchmarkCommands) : null;
             final boolean[] measuring = {false};
+            final long[] lastP99 = {0};
             log.info("Offered rates {}, {}", sweepRates != null ? Arrays.toString(sweepRates) : "from 200K in 100K steps",
-                    ordersPerBatch > 0 ? "orders encoded, " + ordersPerBatch + " per batch" : "commands one by one");
+                    maxBatch > 0 ? "orders encoded, all due at once, at most " + maxBatch + " per batch"
+                            : "commands one by one");
 
             final IntFunction<Boolean> testIteration = tps -> {
                 try {
@@ -177,29 +196,10 @@ public class LatencyTestsModule {
 
                     final long startTimeNs = System.nanoTime();
 
-                    if (ordersPerBatch == 0) {
-                        final int nanosPerCmd = 1_000_000_000 / tps;
-                        long plannedTimestamp = System.nanoTime();
-                        for (int i = 0; i < plannedNs.length; i++) {
-                            while (System.nanoTime() < plannedTimestamp) {
-                                // spin until its time to send next command
-                            }
-                            plannedNs[i] = plannedTimestamp;
-                            api.submitCommand(benchmarkCommands.get(i));
-                            plannedTimestamp += nanosPerCmd;
-                        }
+                    if (maxBatch == 0) {
+                        sendOneByOne(api, benchmarkCommands, plannedNs, tps);
                     } else {
-                        final double batchNs = ordersPerBatch * 1e9 / tps;
-                        final long firstTimestamp = System.nanoTime();
-                        for (int i = 0, b = 0; i < plannedNs.length; i += ordersPerBatch, b++) {
-                            final long plannedTimestamp = firstTimestamp + (long) (b * batchNs);
-                            final int count = Math.min(ordersPerBatch, plannedNs.length - i);
-                            while (System.nanoTime() < plannedTimestamp) {
-                                // spin until its time to send next batch
-                            }
-                            Arrays.fill(plannedNs, i, i + count, plannedTimestamp);
-                            api.submitEncodedOrders(frames, i * OrderCommandFrame.PAYLOAD_LONGS, count);
-                        }
+                        sendWhenDue(api, frames, plannedNs, tps, maxBatch);
                     }
 
                     latchBenchmark.await();
@@ -237,8 +237,10 @@ public class LatencyTestsModule {
 
                     if (!EPSILON_GC) {
                         System.gc();
-                        Thread.sleep(500);
+                        Thread.sleep(GC_PAUSE_MS);
                     }
+
+                    lastP99[0] = histogram.getValueAtPercentile(99.0);
 
                     // End the measured sweep when median latency reaches 10 ms.
                     return belowLimit;
@@ -251,9 +253,16 @@ public class LatencyTestsModule {
             container.executeTestingThread(() -> {
                 log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
-                        .forEach(i -> testIteration.apply(WARMUP_RATE));
+                        .forEach(i -> testIteration.apply(WARMUP_RATES[i % WARMUP_RATES.length]));
                 log.debug("Warmup done, starting tests");
                 measuring[0] = true;
+
+                if (REFINE && sweepRates != null) {
+                    return refinedSweep(sweepRates, targetTpsStep, rate -> {
+                        testIteration.apply(rate);
+                        return lastP99[0] < REFINE_P99_NS;
+                    });
+                }
 
                 final IntStream sweep = sweepRates != null
                         ? Arrays.stream(sweepRates)
@@ -263,6 +272,69 @@ public class LatencyTestsModule {
                         .allMatch(x -> x);
             });
         }
+    }
+
+    // The two send loops are methods of their own: inside the lambda of the iteration their C2 code is dropped with it,
+    // when the first measured rates take a branch the warmup never took, and the next rate runs on slow C1 code.
+
+    private static void sendOneByOne(final ExchangeApi api, final List<ApiCommand> commands, final long[] plannedNs,
+                                     final int tps) {
+        final int nanosPerCmd = 1_000_000_000 / tps;
+        long plannedTimestamp = System.nanoTime();
+        for (int i = 0; i < plannedNs.length; i++) {
+            while (System.nanoTime() < plannedTimestamp) {
+                // spin until its time to send next command
+            }
+            plannedNs[i] = plannedTimestamp;
+            api.submitCommand(commands.get(i));
+            plannedTimestamp += nanosPerCmd;
+        }
+    }
+
+    private static void sendWhenDue(final ExchangeApi api, final long[] frames, final long[] plannedNs, final int tps,
+                                    final int maxBatch) {
+        final double nsPerCmd = 1e9 / tps;
+        final long firstTimestamp = System.nanoTime();
+        for (int i = 0; i < plannedNs.length; ) {
+            final long plannedTimestamp = firstTimestamp + (long) (i * nsPerCmd);
+            long now;
+            while ((now = System.nanoTime()) < plannedTimestamp) {
+                // spin until the next order arrives
+            }
+            // orders 0..due-1 have arrived by now
+            final long due = Math.min((long) ((now - firstTimestamp) / nsPerCmd) + 1, plannedNs.length);
+            final int count = (int) Math.min(Math.max(due - i, 1), maxBatch);
+            for (int k = i; k < i + count; k++) {
+                plannedNs[k] = firstTimestamp + (long) (k * nsPerCmd);
+            }
+            api.submitEncodedOrders(frames, i * OrderCommandFrame.PAYLOAD_LONGS, count);
+            i += count;
+        }
+    }
+
+    /** @return true if no measured rate of the grid was bad; see {@link #REFINE} */
+    static boolean refinedSweep(final int[] grid, final int fineStep, final IntPredicate goodAt) {
+        int lastGood = 0;
+        boolean previousBad = false;
+        boolean allGood = true;
+        for (final int rate : grid) {
+            if (goodAt.test(rate)) {
+                lastGood = rate;
+                previousBad = false;
+                continue;
+            }
+            allGood = false;
+            if (previousBad) {
+                break;
+            }
+            previousBad = true;
+            if (lastGood > 0) {
+                for (int fine = lastGood + fineStep; fine < rate; fine += fineStep) {
+                    goodAt.test(fine);
+                }
+            }
+        }
+        return allGood;
     }
 
     public static void individualLatencyTest(final PerformanceConfiguration performanceConfiguration,

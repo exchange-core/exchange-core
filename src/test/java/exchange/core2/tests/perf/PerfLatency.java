@@ -52,9 +52,8 @@ public final class PerfLatency {
 
     /**
      * Margin latency at high rates, the latency-throughput profile: one symbol of equal load per matching engine shard
-     * (four), and orders arrive encoded in batches of 32 (a network packet or an FPGA frame carrying several orders).
-     * All orders of a batch share its arrival time, so their latency includes the wait behind the earlier orders of
-     * the batch.
+     * (four). Every order has its own arrival time; the publisher sends the orders that have arrived by now encoded in
+     * one batch, at most 32.
      * - 1K users with 2K currency accounts
      * - 1K limit orders targeted for prefill
      * - 3M benchmark commands per offered rate from 1M to 30M, 16 warmup cycles
@@ -62,6 +61,12 @@ public final class PerfLatency {
      * {@code -Dperf.latency.batch}, {@code -Dperf.latency.ring}, {@code -Dperf.latency.groupLimit},
      * {@code -Dperf.latency.groupNs}, {@code -Dperf.latency.me} (shards and symbols), {@code -Dperf.latency.re} and
      * {@code -Dperf.latency.tx} override the profile for experiments.
+     * <p>
+     * Quick run, about 40 s instead of 5 min for 1M to 30M in 0.1M steps: {@code -Dperf.latency.refine=true
+     * -Dperf.latency.gcPauseMs=50 -Dperf.latency.warmupRate=1000000,10000000,24000000}. It finds the limit in 0.1M steps
+     * too. On an EPYC 9R05 both gave the same limit on average (6 JVMs each), and medians within 17% up to 23M/s.
+     * Compare limits only between runs with the same {@code perf.latency.tx}: 12M commands per rate gave about 1M/s less
+     * than 3M.
      */
     @Test
     public void testLatencyThroughput() {
