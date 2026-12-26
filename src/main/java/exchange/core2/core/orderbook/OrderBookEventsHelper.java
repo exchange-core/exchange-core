@@ -25,7 +25,6 @@ import net.openhft.chronicle.wire.Wire;
 
 import java.util.*;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 import static exchange.core2.core.ExchangeCore.EVENTS_POOLING;
 
@@ -206,21 +205,18 @@ public final class OrderBookEventsHelper {
         NavigableMap<Integer, Wire> result = new TreeMap<>();
 
         sections.forEach((section, events) -> {
-            final long[] dataArray = events.stream()
-                    .flatMap(evt -> Stream.of(
-                            evt.matchedOrderIdHi,
-                            evt.matchedOrderIdLo,
-                            evt.matchedOrderUidHi,
-                            evt.matchedOrderUidLo,
-                            evt.price,
-                            evt.size,
-                            evt.bidderHoldPrice))
-                    .mapToLong(s -> s)
-                    .toArray();
-
-            final Wire wire = SerializationUtils.longsToWire(dataArray);
-
-            result.put(section, wire);
+            final long[] dataArray = new long[events.size() * LONGS_PER_BINARY_EVENT];
+            int offset = 0;
+            for (final MatcherTradeEvent event : events) {
+                dataArray[offset++] = event.matchedOrderIdHi;
+                dataArray[offset++] = event.matchedOrderIdLo;
+                dataArray[offset++] = event.matchedOrderUidHi;
+                dataArray[offset++] = event.matchedOrderUidLo;
+                dataArray[offset++] = event.price;
+                dataArray[offset++] = event.size;
+                dataArray[offset++] = event.bidderHoldPrice;
+            }
+            result.put(section, SerializationUtils.longsToWire(dataArray));
         });
 
 
