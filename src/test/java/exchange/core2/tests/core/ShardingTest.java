@@ -99,7 +99,6 @@ class ShardingTest {
         // bypassing RiskEngine routing during snapshot write, then restore and verify full operations.
         final UUID uid = new UUID(0L, 3L);
         final int currency = 100;
-        final int legacyShard = 0;
         final String exchangeId = "LEGACY_SNAP_2RE";
         final long snapshotId = 1_000L;
 
@@ -138,11 +137,10 @@ class ShardingTest {
         final RiskEngine re1 = new RiskEngine(1, 2, writer, pool, writeCfg);
 
         // Populate master's owner shard (RE0) directly without invoking uidForThisHandler
-        final RiskEngine ownerRe = legacyShard == 0 ? re0 : re1;
-        assertTrue(ownerRe.getUserProfileService().addEmptyUserProfile(uid.getMostSignificantBits(), uid.getLeastSignificantBits()));
+        assertTrue(re0.getUserProfileService().addEmptyUserProfile(uid.getMostSignificantBits(), uid.getLeastSignificantBits()));
         assertEquals(CommandResultCode.SUCCESS,
-                ownerRe.getUserProfileService().balanceAdjustment(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), currency, 100L, 1L));
-        ownerRe.getAdjustments().addToValue(currency, -100L);
+                re0.getUserProfileService().balanceAdjustment(uid.getMostSignificantBits(), uid.getLeastSignificantBits(), currency, 100L, 1L));
+        re0.getAdjustments().addToValue(currency, -100L);
 
         assertTrue(writer.storeData(snapshotId, 1L, 1L, ISerializationProcessor.SerializedModuleType.MATCHING_ENGINE_ROUTER, 0, me0));
         assertTrue(writer.storeData(snapshotId, 1L, 1L, ISerializationProcessor.SerializedModuleType.RISK_ENGINE, 0, re0));
