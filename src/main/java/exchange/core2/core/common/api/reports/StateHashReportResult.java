@@ -72,7 +72,7 @@ public final class StateHashReportResult implements ReportResult {
     public enum SubmoduleType {
         RISK_SYMBOL_SPEC_PROVIDER(0, ModuleType.RISK_ENGINE),
         RISK_USER_PROFILE_SERVICE(1, ModuleType.RISK_ENGINE),
-        RISK_BINARY_CMD_PROCESSOR(2, ModuleType.MATCHING_ENGINE),
+        RISK_BINARY_CMD_PROCESSOR(2, ModuleType.RISK_ENGINE),
         RISK_LAST_PRICE_CACHE(3, ModuleType.RISK_ENGINE),
         RISK_FEES(4, ModuleType.RISK_ENGINE),
         RISK_ADJUSTMENTS(5, ModuleType.RISK_ENGINE),
