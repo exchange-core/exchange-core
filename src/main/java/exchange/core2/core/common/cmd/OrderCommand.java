@@ -96,9 +96,9 @@ public class OrderCommand implements IOrder {
         return hasRiskPrices;
     }
 
-    public void applyRiskPrices(final RiskEngine engine) {
+    public void applyRiskPrices(final RiskEngine.PriceUpdater updater) {
         if (hasRiskPrices) {
-            engine.updateLastPrice(symbol, riskAskPrice, riskBidPrice);
+            updater.update(symbol, riskAskPrice, riskBidPrice);
         }
     }
 

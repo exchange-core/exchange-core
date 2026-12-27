@@ -152,7 +152,11 @@ class OrderBookDepthIntegrationTest {
             assertFalse(response.hasRiskPrices());
             assertEquals(depth, rawBook.get().askPrices.length);
             assertEquals(0, rawBook.get().bidPrices.length);
+            assertEquals(reductionSeq.get(), rawBook.get().referenceSeq);
+            assertEquals(response.timestamp, rawBook.get().timestamp);
             assertEquals(rawBook.get(), response.marketData);
+            assertEquals(depth, response.marketData.askPrices.length);
+            assertEquals(0, response.marketData.bidPrices.length);
             assertEquals(reductionSeq.get(), response.marketData.referenceSeq);
             assertEquals(response.timestamp, response.marketData.timestamp);
             assertEquals(depth, response.marketData.askSize);

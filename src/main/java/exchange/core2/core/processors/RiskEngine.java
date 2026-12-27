@@ -66,6 +66,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
     private final UserProfileService userProfileService;
     private final BinaryCommandsProcessor binaryCommandsProcessor;
     private final IntObjectHashMap<LastPriceCacheRecord> lastPriceCache;
+    private final PriceUpdater priceUpdater = new PriceUpdater();
     private final IntLongHashtable fees;
     private final IntLongHashMap adjustments;
     private final IntLongHashMap suspends;
@@ -770,15 +771,21 @@ public final class RiskEngine implements WriteBytesMarshallable {
             }
         }
 
-        cmd.applyRiskPrices(this);
+        cmd.applyRiskPrices(priceUpdater);
 
         return false;
     }
 
-    public void updateLastPrice(final int symbol, final long askPrice, final long bidPrice) {
-        final RiskEngine.LastPriceCacheRecord record = lastPriceCache.getIfAbsentPut(symbol, RiskEngine.LastPriceCacheRecord::new);
-        record.askPrice = askPrice;
-        record.bidPrice = bidPrice;
+    // Only R2 owns this writer. A results callback cannot supply its own destination for internal quotes.
+    public final class PriceUpdater {
+        private PriceUpdater() {
+        }
+
+        public void update(final int symbol, final long askPrice, final long bidPrice) {
+            final LastPriceCacheRecord record = lastPriceCache.getIfAbsentPut(symbol, LastPriceCacheRecord::new);
+            record.askPrice = askPrice;
+            record.bidPrice = bidPrice;
+        }
     }
 
     private long calculateLockedMargin(UserProfile userProfile, int currency) {
