@@ -172,7 +172,7 @@ class DiskSerializationProcessorTest {
     }
 
     @Test
-    void replaysCompressedBatchLargerThanOneMillionBytes(@TempDir Path journalDirectory) throws IOException {
+    void replaysBatchLargerThanOneMillionBytesBeforeCompression(@TempDir Path journalDirectory) throws IOException {
         final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
         final int bufferSize = 1024 * 1024;
         final int users = 1_000_000 / ADD_USER_RECORD_LENGTH + 1;
