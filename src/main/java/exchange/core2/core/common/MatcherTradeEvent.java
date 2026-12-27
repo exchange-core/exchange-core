@@ -155,13 +155,19 @@ public final class MatcherTradeEvent {
      */
     @Override
     public boolean equals(Object o) {
-        if (o == this) return true;
-        if (o == null) return false;
-        if (!(o instanceof MatcherTradeEvent)) return false;
-        MatcherTradeEvent other = (MatcherTradeEvent) o;
+        if (!(o instanceof MatcherTradeEvent other)) return false;
+        MatcherTradeEvent current = this;
+        while (current != other) {
+            if (current == null || other == null || !current.sameEvent(other)) return false;
+            current = current.nextEvent;
+            other = other.nextEvent;
+        }
+        return true;
+    }
 
-        // ignore timestamp
-        return section == other.section
+    private boolean sameEvent(MatcherTradeEvent other) {
+        return eventType == other.eventType
+                && section == other.section
                 && activeOrderCompleted == other.activeOrderCompleted
                 && matchedOrderIdHi == other.matchedOrderIdHi
                 && matchedOrderIdLo == other.matchedOrderIdLo
@@ -171,7 +177,6 @@ public final class MatcherTradeEvent {
                 && price == other.price
                 && size == other.size
                 && bidderHoldPrice == other.bidderHoldPrice
-                && ((nextEvent == null && other.nextEvent == null) || (nextEvent != null && nextEvent.equals(other.nextEvent)))
                 && Objects.equals(matchedOrderFees, other.matchedOrderFees);
     }
 
@@ -180,7 +185,16 @@ public final class MatcherTradeEvent {
      */
     @Override
     public int hashCode() {
+        int hash = 1;
+        for (MatcherTradeEvent event = this; event != null; event = event.nextEvent) {
+            hash = 31 * hash + event.eventHash();
+        }
+        return hash;
+    }
+
+    private int eventHash() {
         return Objects.hash(
+                eventType,
                 section,
                 activeOrderCompleted,
                 matchedOrderIdHi,
@@ -191,7 +205,6 @@ public final class MatcherTradeEvent {
                 price,
                 size,
                 bidderHoldPrice,
-                nextEvent,
                 matchedOrderFees);
     }
 
