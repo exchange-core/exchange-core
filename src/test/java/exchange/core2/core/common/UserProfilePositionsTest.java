@@ -134,7 +134,7 @@ class UserProfilePositionsTest {
                     HashingUtils.stateHash(reference),
                     0L,
                     new org.eclipse.collections.impl.map.mutable.primitive.IntLongHashMap().hashCode(),
-                    UserStatus.ACTIVE.hashCode());
+                    UserStatus.ACTIVE.getCode());
             assertEquals(expected, profile.stateHash(), "positions: " + count);
         }
     }

@@ -143,7 +143,7 @@ class UserProfileAccountsAndCopyTest {
                 HashingUtils.stateHash(new IntObjectHashMap<>()),
                 0L,
                 reference.hashCode(),
-                UserStatus.ACTIVE.hashCode());
+                UserStatus.ACTIVE.getCode());
 
         assertEquals(expected, forward.stateHash());
         assertEquals(expected, reverse.stateHash());

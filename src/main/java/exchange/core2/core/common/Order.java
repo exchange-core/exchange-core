@@ -139,7 +139,9 @@ public final class Order implements WriteBytesMarshallable, IOrder {
 
 
     public static int hashOrder(IOrder order) {
-        final int base = Objects.hash(order.getOrderIdHi(), order.getOrderIdLo(), order.getAction(), order.getPrice(),
+        final OrderAction action = order.getAction();
+        final int actionCode = action == null ? -1 : action.getCode();
+        final int base = Objects.hash(order.getOrderIdHi(), order.getOrderIdLo(), actionCode, order.getPrice(),
                 order.getSize(), order.getReserveBidPrice(), order.getFilled(), order.getUidHi(), order.getUidLo());
         final int withFees = order.getOrderTakerFee() == -1 && order.getOrderMakerFee() == -1
                 ? base
