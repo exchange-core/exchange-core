@@ -172,6 +172,43 @@ class DiskSerializationProcessorTest {
     }
 
     @Test
+    void replaysBatchLargerThanOneMillionBytesBeforeCompression(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final int bufferSize = 1024 * 1024;
+        final int users = 1_000_000 / ADD_USER_RECORD_LENGTH + 1;
+        final var initial = InitialStateConfiguration.cleanStartJournaling("test");
+        final var writer = createProcessor(journalDirectory, initial, compressor, bufferSize);
+        writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
+        for (int i = 1; i <= users; i++) {
+            writer.writeToJournal(addUser(i), i, i == users);
+        }
+        writer.closeJournal();
+
+        final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
+        final var reader = createProcessor(journalDirectory, replay, compressor, bufferSize);
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 32768);
+        assertEquals(users, reader.replayJournalFull(replay, new ExchangeApi(ring, compressor)));
+        assertEquals(users, ring.getCursor());
+        assertEquals(TestConstants.uidOf(1), ring.get(1).getUid());
+        assertEquals(TestConstants.uidOf(users), ring.get(users).getUid());
+    }
+
+    @Test
+    void rejectsOversizedBlockLengthsBeforeReadingPayload(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
+        final var reader = createProcessor(journalDirectory, replay, compressor);
+        final var api = new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor);
+        final var file = journalDirectory.resolve("test_journal_0_0001.ecj");
+        final var header = ByteBuffer.allocate(9).put(OrderCommandType.RESERVED_COMPRESSED.getCode());
+
+        Files.write(file, header.putInt(1_000_001).putInt(100).array());
+        assertThrows(IllegalStateException.class, () -> reader.replayJournalFull(replay, api));
+        Files.write(file, header.putInt(1, 100).putInt(5, 1_000_001).array());
+        assertThrows(IllegalStateException.class, () -> reader.replayJournalFull(replay, api));
+    }
+
+    @Test
     void compressedBlockCutAtTheEndIsIncompleteButCutCommandInsideIsCorruption(@TempDir Path journalDirectory) throws IOException {
         final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
         final byte[] records = Files.readAllBytes(writeThreeUsers(journalDirectory, compressor));
@@ -240,14 +277,19 @@ class DiskSerializationProcessorTest {
 
     private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
                                                               LZ4Compressor compressor) {
+        return createProcessor(journalDirectory, initial, compressor, 4096);
+    }
+
+    private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
+                                                              LZ4Compressor compressor, int bufferSize) {
         return new DiskSerializationProcessor(
                 ExchangeConfiguration.defaultBuilder()
                         .initStateCfg(initial)
                         .build(),
                 DiskSerializationProcessorConfiguration.builder()
                         .storageFolder(journalDirectory.toString())
-                        .journalFileMaxSize(1024 * 1024)
-                        .journalBufferSize(4096)
+                        .journalFileMaxSize(2 * 1024 * 1024)
+                        .journalBufferSize(bufferSize)
                         .journalBatchCompressThreshold(2048)
                         .snapshotLz4CompressorFactory(() -> compressor)
                         .journalLz4CompressorFactory(() -> compressor)
