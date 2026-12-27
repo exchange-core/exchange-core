@@ -81,27 +81,21 @@ public final class SerializationUtils {
 
 
     public static long[] toLongsArray(final byte[] bytes, final int padding) {
-
-        final int longLength = requiredLongArraySize(bytes.length, padding);
-        long[] longArray = new long[longLength];
-        //log.debug("byte[{}]={}", bytes.length, bytes);
-        final ByteBuffer allocate = ByteBuffer.allocate(longLength * 8 * 2);
-        final LongBuffer longBuffer = allocate.asLongBuffer();
-        allocate.put(bytes);
-        longBuffer.get(longArray);
-        return longArray;
+        return toLongsArray(bytes, 0, bytes.length, padding);
     }
 
     public static long[] toLongsArray(final byte[] bytes, final int offset, final int length, final int padding) {
+        final LongBuffer words = ByteBuffer.wrap(bytes, offset, length).asLongBuffer();
+        final long[] result = new long[requiredLongArraySize(length, padding)];
+        final int fullWords = words.remaining();
+        words.get(result, 0, fullWords);
 
-        final int longLength = requiredLongArraySize(length, padding);
-        long[] longArray = new long[longLength];
-        //log.debug("byte[{}]={}", bytes.length, bytes);
-        final ByteBuffer allocate = ByteBuffer.allocate(longLength * 8 * 2);
-        final LongBuffer longBuffer = allocate.asLongBuffer();
-        allocate.put(bytes, offset, length);
-        longBuffer.get(longArray);
-        return longArray;
+        // The view omits a partial word. Put its bytes in the high bits and leave the padding zero.
+        final int tail = fullWords * Long.BYTES;
+        for (int i = 0; i < length - tail; i++) {
+            result[fullWords] |= Byte.toUnsignedLong(bytes[offset + tail + i]) << ((Long.BYTES - 1 - i) * Byte.SIZE);
+        }
+        return result;
     }
 
 

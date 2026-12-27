@@ -60,6 +60,9 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     // Untagged withdrawals were admitted under the legacy balance-only rule.
     private static final byte WITHDRAWAL_WITH_MARGIN_CHECK = 15;
 
+    // Keep older blocks readable when replaying with a smaller journal buffer.
+    private static final int LEGACY_BLOCK_LIMIT = 1_000_000;
+
     private final int journalBufferFlushTrigger;
     private final long journalFileMaxSize;
     private final int journalBatchCompressThreshold;
@@ -645,11 +648,11 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
 //                log.debug("{}->{}", size, origSize);
 
-                if (size < 0 || size > 1000000) {
+                if (size < 0 || size > Math.max(LEGACY_BLOCK_LIMIT, lz4WriteBuffer.capacity())) {
                     throw new IllegalStateException("Bad compressed block size = " + size + "(data corrupted)");
                 }
 
-                if (origSize < 0 || origSize > 1000000) {
+                if (origSize < 0 || origSize > Math.max(LEGACY_BLOCK_LIMIT, journalWriteBuffer.capacity())) {
                     throw new IllegalStateException("Bad original block size = " + origSize + "(data corrupted)");
                 }
 
