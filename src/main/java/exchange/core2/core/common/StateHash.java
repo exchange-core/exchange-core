@@ -17,6 +17,10 @@ package exchange.core2.core.common;
 
 public interface StateHash {
 
+    /**
+     * Returns a hash that can be compared across JVMs running the same version.
+     * Use wire codes for enums because their default hash codes depend on object identity.
+     */
     int stateHash();
 
 }
