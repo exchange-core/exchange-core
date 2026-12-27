@@ -157,12 +157,10 @@ public final class GroupingProcessor implements EventProcessor {
                         }
 
                         commandClock.stamp(cmd, clockNs, groupingEnabled);
-                        cmd.hasRiskPrices = false;
 
                         if (!groupingEnabled) {
                             // TODO pooling
-                            cmd.matcherEvent = null;
-                            cmd.marketData = null;
+                            cmd.clearEvents();
                             continue;
                         }
 
@@ -228,10 +226,7 @@ public final class GroupingProcessor implements EventProcessor {
                             }
 
                         }
-                        cmd.matcherEvent = null;
-
-                        // TODO collect to shared buffer
-                        cmd.marketData = null;
+                        cmd.clearEvents();
 
                         msgsInGroup++;
 

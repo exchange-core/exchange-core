@@ -44,6 +44,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static exchange.core2.core.common.OrderAction.ASK;
@@ -53,6 +54,7 @@ import static exchange.core2.core.common.api.reports.StateHashReportResult.Submo
 import static exchange.core2.core.common.cmd.CommandResultCode.MATCHING_ORDER_EXPIRED;
 import static exchange.core2.core.common.cmd.CommandResultCode.RISK_NSF;
 import static exchange.core2.core.common.cmd.CommandResultCode.SUCCESS;
+import static exchange.core2.core.common.cmd.OrderCommandType.REDUCE_ORDER;
 import static exchange.core2.core.processors.journaling.DiskSerializationProcessorConfiguration.LZ4_FAST;
 import static exchange.core2.tests.util.TestConstants.CURRENECY_USD;
 import static exchange.core2.tests.util.TestConstants.SYMBOLSPEC_EUR_USD;
@@ -64,6 +66,7 @@ import static exchange.core2.tests.util.TestConstants.orderIdOf;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 class OrderBookDepthIntegrationTest {
@@ -95,6 +98,8 @@ class OrderBookDepthIntegrationTest {
                 final var snapshot = api.requestOrderBookAsync(SYMBOL_MARGIN, 0).get(5, SECONDS);
                 assertEquals(0, snapshot.askSize);
                 assertEquals(0, snapshot.bidSize);
+                assertEquals(0, snapshot.askPrices.length);
+                assertEquals(0, snapshot.bidPrices.length);
                 assertEquals(withAsk, priceCacheHash(api, 5), type.name());
 
                 // An expired move removes the last bid even though it does not return SUCCESS.
@@ -111,14 +116,20 @@ class OrderBookDepthIntegrationTest {
     }
 
     @TestFactory
-    Stream<DynamicTest> automaticRefreshRespectsDepth() {
-        return Arrays.stream(PipelineType.values()).flatMap(type -> Stream.of(0, 1)
-                .map(depth -> DynamicTest.dynamicTest(type + " depth " + depth, () -> checkRefresh(type, depth))));
+    Stream<DynamicTest> automaticRefreshAndReplay(@TempDir Path directory) {
+        return Arrays.stream(PipelineType.values()).flatMap(type -> Stream.of(0, 1).flatMap(depth -> {
+            final var config = PerformanceConfiguration.baseBuilder().pipelineType(type)
+                    .sendL2ForEveryCmd(true).l2RefreshDepth(depth).build();
+            final String label = type + " depth " + depth;
+            return Stream.of(
+                    DynamicTest.dynamicTest(label + " refresh", () -> checkRefresh(config)),
+                    DynamicTest.dynamicTest(label + " replay",
+                            () -> checkReplay(config, Files.createTempDirectory(directory, "journal"))));
+        }));
     }
 
-    private static void checkRefresh(PipelineType type, int depth) throws Exception {
-        final var config = PerformanceConfiguration.baseBuilder().pipelineType(type)
-                .sendL2ForEveryCmd(true).l2RefreshDepth(depth).build();
+    private static void checkRefresh(PerformanceConfiguration config) throws Exception {
+        final int depth = config.getL2RefreshDepth();
         try (ExchangeTestContainer container = ExchangeTestContainer.create(config)) {
             container.addSymbol(SYMBOLSPEC_EUR_USD);
             container.createUserWithMoney(UID_1, CURRENECY_USD, 100_000);
@@ -127,9 +138,23 @@ class OrderBookDepthIntegrationTest {
             final int withAsk = priceCacheHash(api, 1);
 
             // The first reduction leaves the best ask in place, the second removes it.
+            final var reductionSeq = new AtomicLong(-1);
+            final var rawBook = new AtomicReference<L2MarketData>();
+            container.setConsumer((cmd, seq) -> {
+                if (cmd.command == REDUCE_ORDER) {
+                    reductionSeq.set(seq);
+                    rawBook.set(cmd.marketData);
+                }
+            });
             final var reduce = new ApiReduceOrder(orderIdOf(101), UID_1, SYMBOL_MARGIN, 1);
             final var response = api.submitCommandAsyncFullResponse(reduce).get(5, SECONDS);
             assertEquals(SUCCESS, response.resultCode);
+            assertFalse(response.hasRiskPrices());
+            assertEquals(depth, rawBook.get().askPrices.length);
+            assertEquals(0, rawBook.get().bidPrices.length);
+            assertEquals(rawBook.get(), response.marketData);
+            assertEquals(reductionSeq.get(), response.marketData.referenceSeq);
+            assertEquals(response.timestamp, response.marketData.timestamp);
             assertEquals(depth, response.marketData.askSize);
             assertEquals(0, response.marketData.bidSize);
             assertEquals(withAsk, priceCacheHash(api, 2));
@@ -143,21 +168,12 @@ class OrderBookDepthIntegrationTest {
         }
     }
 
-    @TestFactory
-    Stream<DynamicTest> marginRejectionSurvivesReplay(@TempDir Path directory) {
-        return Arrays.stream(PipelineType.values()).flatMap(type -> Stream.of(0, 1)
-                .map(depth -> DynamicTest.dynamicTest(type + " depth " + depth,
-                        () -> checkReplay(type, depth, Files.createTempDirectory(directory, "journal")))));
-    }
-
-    private static void checkReplay(PipelineType type, int depth, Path directory) throws Exception {
+    private static void checkReplay(PerformanceConfiguration config, Path directory) throws Exception {
         final var disk = DiskSerializationProcessorConfiguration.builder()
                 .storageFolder(directory.toString()).snapshotLz4CompressorFactory(LZ4_FAST)
                 .journalFileMaxSize(2L * 1024 * 1024).journalBufferSize(64 * 1024)
                 .journalBatchCompressThreshold(2048).journalLz4CompressorFactory(LZ4_FAST).build();
         final var journal = new SerializationConfiguration(true, cfg -> new DiskSerializationProcessor(cfg, disk));
-        final var config = PerformanceConfiguration.baseBuilder().pipelineType(type)
-                .sendL2ForEveryCmd(true).l2RefreshDepth(depth).build();
         final var start = InitialStateConfiguration.cleanStartJournaling("MARGIN");
         final StateHashReportResult liveState;
         final L2MarketData liveBook;

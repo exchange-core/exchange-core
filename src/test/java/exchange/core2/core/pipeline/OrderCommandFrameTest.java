@@ -100,7 +100,7 @@ class OrderCommandFrameTest {
         final OrderCommand dst = place();
         dst.setRiskPrices(101, 100);
         OrderCommandFrame.decode(frame, 0, dst);
-        assertFalse(dst.hasRiskPrices);
+        assertFalse(dst.hasRiskPrices());
         assertEquals(OrderCommandType.CANCEL_ORDER, dst.command);
         assertNull(dst.action);
         assertNull(dst.orderType);

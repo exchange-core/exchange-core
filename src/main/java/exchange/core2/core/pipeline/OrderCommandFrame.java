@@ -17,7 +17,6 @@ package exchange.core2.core.pipeline;
 
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.OrderType;
-import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.revelator.Revelator;
@@ -178,10 +177,7 @@ public final class OrderCommandFrame {
         dst.orderTakerFee = src[offset + OFFSET_ORDER_TAKER_FEE];
         dst.orderMakerFee = src[offset + OFFSET_ORDER_MAKER_FEE];
         dst.timestamp = 0L;
-        dst.resultCode = CommandResultCode.NEW;
-        dst.matcherEvent = null;
-        dst.marketData = null;
-        dst.hasRiskPrices = false;
+        dst.resetResponse();
     }
 
     /**
@@ -280,9 +276,6 @@ public final class OrderCommandFrame {
         dst.orderMakerFee = buffer.get(index + OFFSET_ORDER_MAKER_FEE);
         dst.timestamp = timestamp;
 
-        dst.resultCode = CommandResultCode.NEW;
-        dst.matcherEvent = null;
-        dst.marketData = null;
-        dst.hasRiskPrices = false;
+        dst.resetResponse();
     }
 }

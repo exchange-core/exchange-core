@@ -938,7 +938,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
                     // every shard: trades settle makers of all users; E reads the same command concurrently
                     final OrderCommand cmd = orderCommands[(int) frameOrdinal & orderCommandsMask];
-                    if (cmd.matcherEvent != null || cmd.hasRiskPrices) {
+                    if (cmd.matcherEvent != null || cmd.hasRiskPrices()) {
                         riskEngine.handlerRiskRelease(frameOrdinal, cmd);
                     }
                 }

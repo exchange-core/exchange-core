@@ -76,6 +76,14 @@ public final class L2MarketData {
         return size == 0 ? new long[0] : Arrays.copyOf(levels, size);
     }
 
+    public long bestAskPrice() {
+        return askSize == 0 ? Long.MAX_VALUE : askPrices[0];
+    }
+
+    public long bestBidPrice() {
+        return bidSize == 0 ? 0 : bidPrices[0];
+    }
+
     public long[] getAskPricesCopy() {
         return copyLevels(askPrices, askSize);
     }

@@ -221,8 +221,8 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
             final L2MarketData snapshot = orderBook.getL2MarketDataSnapshot(size >= 0 ? size : Integer.MAX_VALUE);
             cmd.marketData = snapshot;
             // Keep the full command response consistent with the requested depth.
-            cmd.price = snapshot.askSize != 0 ? snapshot.askPrices[0] : Long.MAX_VALUE;
-            cmd.reserveBidPrice = snapshot.bidSize != 0 ? snapshot.bidPrices[0] : 0;
+            cmd.price = snapshot.bestAskPrice();
+            cmd.reserveBidPrice = snapshot.bestBidPrice();
             return CommandResultCode.SUCCESS;
 
         } else {

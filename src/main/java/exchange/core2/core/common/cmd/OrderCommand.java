@@ -16,6 +16,7 @@
 package exchange.core2.core.common.cmd;
 
 import exchange.core2.core.common.*;
+import exchange.core2.core.processors.RiskEngine;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -76,10 +77,10 @@ public class OrderCommand implements IOrder {
     // trade events chain
     public MatcherTradeEvent matcherEvent;
 
-    // Matching to risk release only. The public snapshot may omit either side or be absent.
-    public boolean hasRiskPrices;
-    public long riskAskPrice;
-    public long riskBidPrice;
+    // Results callbacks see this command too. Keep internal quotes out of the public response.
+    private boolean hasRiskPrices;
+    private long riskAskPrice;
+    private long riskBidPrice;
 
     public void setRiskPrices(final long ask, final long bid) {
         riskAskPrice = ask;
@@ -88,8 +89,17 @@ public class OrderCommand implements IOrder {
     }
 
     public void setRiskPrices(final L2MarketData snapshot) {
-        setRiskPrices(snapshot.askSize == 0 ? Long.MAX_VALUE : snapshot.askPrices[0],
-                snapshot.bidSize == 0 ? 0 : snapshot.bidPrices[0]);
+        setRiskPrices(snapshot.bestAskPrice(), snapshot.bestBidPrice());
+    }
+
+    public boolean hasRiskPrices() {
+        return hasRiskPrices;
+    }
+
+    public void applyRiskPrices(final RiskEngine engine) {
+        if (hasRiskPrices) {
+            engine.updateLastPrice(symbol, riskAskPrice, riskBidPrice);
+        }
     }
 
     // optional market data
@@ -119,7 +129,15 @@ public class OrderCommand implements IOrder {
         userCookie = 0;
         eventsGroup = 0L;
         serviceFlags = 0;
+        resetResponse();
+    }
+
+    public void resetResponse() {
         resultCode = CommandResultCode.NEW;
+        clearEvents();
+    }
+
+    public void clearEvents() {
         matcherEvent = null;
         marketData = null;
         hasRiskPrices = false;

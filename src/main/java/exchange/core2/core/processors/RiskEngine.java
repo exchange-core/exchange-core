@@ -719,7 +719,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
         MatcherTradeEvent mte = cmd.matcherEvent;
 
         // skip events processing if no events (or if contains BINARY EVENT)
-        if (!cmd.hasRiskPrices && (mte == null || mte.eventType == MatcherEventType.BINARY_EVENT)) {
+        if (!cmd.hasRiskPrices() && (mte == null || mte.eventType == MatcherEventType.BINARY_EVENT)) {
             if (symbolRemovalPending) {
                 completeSymbolRemoval(cmd);
             }
@@ -770,14 +770,12 @@ public final class RiskEngine implements WriteBytesMarshallable {
             }
         }
 
-        if (cmd.hasRiskPrices) {
-            updateLastPrice(symbol, cmd.riskAskPrice, cmd.riskBidPrice);
-        }
+        cmd.applyRiskPrices(this);
 
         return false;
     }
 
-    private void updateLastPrice(final int symbol, final long askPrice, final long bidPrice) {
+    public void updateLastPrice(final int symbol, final long askPrice, final long bidPrice) {
         final RiskEngine.LastPriceCacheRecord record = lastPriceCache.getIfAbsentPut(symbol, RiskEngine.LastPriceCacheRecord::new);
         record.askPrice = askPrice;
         record.bidPrice = bidPrice;
