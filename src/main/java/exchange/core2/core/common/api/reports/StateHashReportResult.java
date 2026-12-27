@@ -32,19 +32,12 @@ public final class StateHashReportResult implements ReportResult {
                     .thenComparing(k -> k.moduleId);
     private final SortedMap<SubmoduleKey, Integer> hashCodes;
 
-    private StateHashReportResult(final BytesIn bytesIn) {
-
-        this.hashCodes = SerializationUtils.readGenericMap(bytesIn, TreeMap::new, SubmoduleKey::new, BytesIn::readInt);
-    }
-
     public static StateHashReportResult merge(final Stream<BytesIn> pieces) {
-
-        return pieces.map(StateHashReportResult::new)
-                .reduce(EMPTY, (r1, r2) -> {
-                    SortedMap<SubmoduleKey, Integer> hashcodes = new TreeMap<>(r1.hashCodes);
-                    hashcodes.putAll(r2.hashCodes);
-                    return new StateHashReportResult(hashcodes);
-                });
+        final var merged = pieces.collect(
+                TreeMap<SubmoduleKey, Integer>::new,
+                (map, bytes) -> SerializationUtils.readGenericMap(bytes, () -> map, SubmoduleKey::new, BytesIn::readInt),
+                TreeMap::putAll);
+        return new StateHashReportResult(merged);
     }
 
     public static SubmoduleKey createKey(int moduleId, SubmoduleType submoduleType) {

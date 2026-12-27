@@ -718,7 +718,8 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
         if (cmd.command == OrderCommandType.ORDER_BOOK_REQUEST) {
             // The results stage may release the snapshot while R2 runs, so the matching engine copies the best prices.
-            if (cfgMarginTradingEnabled && cmd.resultCode == CommandResultCode.SUCCESS) {
+            // A zero-depth request omits both sides even when the book has orders.
+            if (cfgMarginTradingEnabled && cmd.resultCode == CommandResultCode.SUCCESS && cmd.size != 0) {
                 updateLastPrice(symbol, cmd.price, cmd.reserveBidPrice);
             }
             return false;

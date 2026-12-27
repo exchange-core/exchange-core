@@ -18,6 +18,7 @@ package exchange.core2.tests.integration;
 import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.ExchangeCore;
 import exchange.core2.core.common.api.ApiAddUser;
+import exchange.core2.core.common.api.ApiAdjustUserBalance;
 import exchange.core2.core.common.api.ApiBinaryDataCommand;
 import exchange.core2.core.common.api.ApiNop;
 import exchange.core2.core.common.api.binary.BatchAddSymbolsCommand;
@@ -41,6 +42,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -78,6 +80,21 @@ class RevelatorIngressIntegrationTest {
         final var core = ExchangeCore.builder().exchangeConfiguration(cfg).resultsConsumer(results).build();
         core.startup();
         return core;
+    }
+
+    @Test
+    void synchronousBatchKeepsParallelStreamOrderBeforeTheBarrier() throws Exception {
+        final List<OrderCommandType> trace = new ArrayList<>();
+        final var core = start(PipelineType.REVELATOR, PublisherThreads.ONE, SerializationConfiguration.DEFAULT,
+                (cmd, seq) -> trace.add(cmd.command));
+        // Split the stream on a single worker so an unordered traversal cannot race the publisher.
+        try (var pool = new ForkJoinPool(1)) {
+            final var commands = List.of(USER, new ApiAdjustUserBalance(USER.uid, 1, 100, 1));
+            pool.submit(() -> core.getApi().submitCommandsSync(commands.parallelStream())).get(3, SECONDS);
+            assertEquals(List.of(OrderCommandType.ADD_USER, OrderCommandType.BALANCE_ADJUSTMENT, OrderCommandType.NOP), trace);
+        } finally {
+            core.shutdown(2, SECONDS);
+        }
     }
 
     @Test
