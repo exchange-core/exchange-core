@@ -260,7 +260,8 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
 //        log.info("matchInstantly: {} {}", order, matchingBuckets);
 
-        if (matchingBuckets.size() == 0) {
+        // Counting a fresh TreeMap range walks every eligible level, even for a first-level fill.
+        if (matchingBuckets.isEmpty()) {
             return filled;
         }
 
