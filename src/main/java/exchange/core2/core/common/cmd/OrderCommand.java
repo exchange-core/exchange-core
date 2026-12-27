@@ -77,7 +77,7 @@ public class OrderCommand implements IOrder {
     // trade events chain
     public MatcherTradeEvent matcherEvent;
 
-    // Results callbacks see this command too. Keep internal quotes out of the public response.
+    // Only shared between matching and risk release, never copied into a public response.
     private boolean hasRiskPrices;
     private long riskAskPrice;
     private long riskBidPrice;
@@ -96,9 +96,10 @@ public class OrderCommand implements IOrder {
         return hasRiskPrices;
     }
 
-    public void applyRiskPrices(final RiskEngine.PriceUpdater updater) {
+    public void copyRiskPricesTo(final RiskEngine.LastPriceCacheRecord record) {
         if (hasRiskPrices) {
-            updater.update(symbol, riskAskPrice, riskBidPrice);
+            record.askPrice = riskAskPrice;
+            record.bidPrice = riskBidPrice;
         }
     }
 

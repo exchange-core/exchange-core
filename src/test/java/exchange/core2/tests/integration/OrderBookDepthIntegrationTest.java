@@ -140,15 +140,18 @@ class OrderBookDepthIntegrationTest {
             // The first reduction leaves the best ask in place, the second removes it.
             final var reductionSeq = new AtomicLong(-1);
             final var rawBook = new AtomicReference<L2MarketData>();
+            final var callbackHasPrices = new AtomicReference<Boolean>();
             container.setConsumer((cmd, seq) -> {
                 if (cmd.command == REDUCE_ORDER) {
                     reductionSeq.set(seq);
                     rawBook.set(cmd.marketData);
+                    callbackHasPrices.set(cmd.hasRiskPrices());
                 }
             });
             final var reduce = new ApiReduceOrder(orderIdOf(101), UID_1, SYMBOL_MARGIN, 1);
             final var response = api.submitCommandAsyncFullResponse(reduce).get(5, SECONDS);
             assertEquals(SUCCESS, response.resultCode);
+            assertFalse(callbackHasPrices.get());
             assertFalse(response.hasRiskPrices());
             assertEquals(depth, rawBook.get().askPrices.length);
             assertEquals(0, rawBook.get().bidPrices.length);

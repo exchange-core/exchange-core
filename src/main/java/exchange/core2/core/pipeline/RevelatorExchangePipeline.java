@@ -1132,7 +1132,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             final OrderCommand cmd = switch (OrderCommandFrame.readCommandType(buffer, index)) {
                 // R2 shards read the same command concurrently
                 case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER ->
-                        orderCommands[(int) frameOrdinal & orderCommandsMask];
+                        resultsHandler.publicResponse(orderCommands[(int) frameOrdinal & orderCommandsMask]);
                 default -> decodeWithResults(buffer, index, timestamp, correlationId, frameOrdinal);
             };
 
