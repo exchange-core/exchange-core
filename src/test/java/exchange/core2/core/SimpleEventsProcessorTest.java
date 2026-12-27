@@ -24,6 +24,9 @@ import exchange.core2.core.common.OrderType;
 import exchange.core2.core.common.api.ApiCancelOrder;
 import exchange.core2.core.common.api.ApiPlaceOrder;
 import exchange.core2.core.common.api.ApiReduceOrder;
+import exchange.core2.core.common.api.ApiRemoveUser;
+import exchange.core2.core.common.api.ApiResumeUser;
+import exchange.core2.core.common.api.ApiSuspendUser;
 import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
@@ -89,6 +92,31 @@ public final class SimpleEventsProcessorTest {
 
         assertThat(commandResultCaptor.getValue().getCommand(),
                 Is.is(ApiCancelOrder.builder().orderId(TestConstants.orderIdOf(123L)).symbol(3).uid(TestConstants.uidOf(29851)).build()));
+    }
+
+    @Test
+    public void shouldReportUserLifecycleResults() {
+        final var uid = TestConstants.uidOf(29851);
+        final var cmd = OrderCommand.builder().command(OrderCommandType.SUSPEND_USER).uid(uid)
+                .resultCode(CommandResultCode.SUCCESS).timestamp(123L).build();
+        processor.accept(cmd, 10L);
+        cmd.command = OrderCommandType.RESUME_USER;
+        cmd.resultCode = CommandResultCode.USER_MGMT_USER_NOT_SUSPENDED;
+        cmd.timestamp = 124L;
+        processor.accept(cmd, 11L);
+        cmd.command = OrderCommandType.REMOVE_USER;
+        cmd.resultCode = CommandResultCode.SUCCESS;
+        cmd.timestamp = 125L;
+        processor.accept(cmd, 12L);
+
+        verify(handler, times(3)).commandResult(commandResultCaptor.capture());
+        verifyNoMoreInteractions(handler);
+        final var results = commandResultCaptor.getAllValues();
+        assertEquals(List.of(
+                new IEventsHandler.ApiCommandResult(ApiSuspendUser.builder().uid(uid).build(), CommandResultCode.SUCCESS, 10L),
+                new IEventsHandler.ApiCommandResult(ApiResumeUser.builder().uid(uid).build(), CommandResultCode.USER_MGMT_USER_NOT_SUSPENDED, 11L),
+                new IEventsHandler.ApiCommandResult(ApiRemoveUser.builder().uid(uid).build(), CommandResultCode.SUCCESS, 12L)), results);
+        assertEquals(List.of(123L, 124L, 125L), results.stream().map(result -> result.command.timestamp).toList());
     }
 
     @Test
