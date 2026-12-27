@@ -95,6 +95,22 @@ public final class SimpleEventsProcessorTest {
     }
 
     @Test
+    public void shouldLeaveBinaryEventsForReportDecoding() {
+        final var second = MatcherTradeEvent.builder().eventType(MatcherEventType.BINARY_EVENT)
+                .section(2).price(42L).build();
+        final var first = MatcherTradeEvent.builder().eventType(MatcherEventType.BINARY_EVENT)
+                .section(1).nextEvent(second).build();
+        final var cmd = OrderCommand.builder().command(OrderCommandType.BINARY_DATA_QUERY).matcherEvent(first).build();
+
+        processor.accept(cmd, 10L);
+
+        verifyNoInteractions(handler);
+        assertSame(first, cmd.matcherEvent);
+        assertSame(second, first.nextEvent);
+        assertEquals(42L, second.price);
+    }
+
+    @Test
     public void shouldReportUserLifecycleResults() {
         final var uid = TestConstants.uidOf(29851);
         final var cmd = OrderCommand.builder().command(OrderCommandType.SUSPEND_USER).uid(uid)
