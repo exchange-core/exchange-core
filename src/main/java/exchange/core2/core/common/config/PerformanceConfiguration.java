@@ -209,10 +209,6 @@ public final class PerformanceConfiguration {
      * On an EPYC 9R05 with three symbols of equal load the median is 0.4 us up to 5M/s and 0.6 us at 10M/s (with four
      * matching engines 0.6-1 us and 2.7 us), and it holds about 22M/s instead of 24-25M/s. The time limit of 5 us
      * instead of 100 us lowers p99 2 to 5 times up to 10M/s, to 1.5 us at 5M/s, and does not change the maximum here.
-     * <p>
-     * More symbols and uneven load lower the maximum of both profiles, not the median at low rates. With 12 symbols of
-     * equal load this one holds about 17M/s and four matching engines 21M/s. If one of the 12 takes 80% of the load,
-     * both hold 13-14M/s, and the median here is still 0.35 us at 5M/s and 1 us at 10M/s.
      */
     public static PerformanceConfigurationBuilder balancedPerformanceBuilder() {
 
