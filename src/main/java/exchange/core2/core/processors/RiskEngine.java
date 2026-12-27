@@ -87,6 +87,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
     private final boolean cfgIgnoreRiskProcessing;
     private final boolean cfgMarginTradingEnabled;
+    private final int cfgL2RefreshDepth;
 
     private final ISerializationProcessor serializationProcessor;
 
@@ -183,6 +184,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
         final OrdersProcessingConfiguration ordersProcCfg = exchangeConfiguration.getOrdersProcessingCfg();
         this.cfgIgnoreRiskProcessing = ordersProcCfg.getRiskProcessingMode() == OrdersProcessingConfiguration.RiskProcessingMode.NO_RISK_PROCESSING;
         this.cfgMarginTradingEnabled = ordersProcCfg.getMarginTradingMode() == OrdersProcessingConfiguration.MarginTradingMode.MARGIN_TRADING_ENABLED;
+        this.cfgL2RefreshDepth = exchangeConfiguration.getPerformanceCfg().getL2RefreshDepth();
     }
 
     public static class LastPriceCacheRecord implements BytesMarshallable, StateHash {
@@ -780,8 +782,8 @@ public final class RiskEngine implements WriteBytesMarshallable {
             }
         }
 
-        // Process marked data
-        if (marketData != null && cfgMarginTradingEnabled) {
+        // A zero-depth refresh omits prices even when the book is not empty.
+        if (marketData != null && cfgMarginTradingEnabled && cfgL2RefreshDepth != 0) {
             updateLastPrice(symbol,
                     (marketData.askSize != 0) ? marketData.askPrices[0] : Long.MAX_VALUE,
                     (marketData.bidSize != 0) ? marketData.bidPrices[0] : 0);
