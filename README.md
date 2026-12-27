@@ -59,69 +59,50 @@ Designed for high scalability and pauseless 24/7 operation under high-load condi
 - 150ns per matching for large market orders
 
 Measured on an AWS `m8azn.3xlarge` instance (AMD EPYC 9R05, 12 cores up to 5 GHz, no low-latency tuning) with the
-Revelator pipeline and one publishing thread (`-Dexchange.pipeline=REVELATOR -Dexchange.publisherThreads=ONE`),
-exchange-core master 4ef13a9 (December 2026) on Oracle JDK 26:
-- **20.5M operations per second** with two order books, one matching engine shard each
-  (`PerfThroughput#testThroughputMarginTwoSymbols`).
-- 15.4M operations per second with a single order book (`PerfThroughput#testThroughputMargin`).
-- Throughput tests submit pre-generated commands from one thread as fast as the pipeline takes them
-  (median of iterations, three JVMs each).
-- **23.4M operations per second with p99 under 1ms** on four order books with the `latencyThroughput` profile
-  (the lower of the two middle JVMs of six, they hold from 22.7M to 24.9M). The median latency is about 0.6µs at 1M,
-  2µs at 8M and 9µs at 20M:
+`balanced` profile (`PerformanceConfiguration.balancedPerformanceBuilder()`), the Revelator pipeline and one publishing
+thread (`-Dexchange.pipeline=REVELATOR -Dexchange.publisherThreads=ONE`), exchange-core master 5177aea (December 2026)
+on Oracle JDK 26:
+- **21.8M operations per second with p99 under 1ms** on three order books (the lower of the two middle JVMs of six, they
+  hold from 21.1M to 22.5M).
+- The median latency is about 0.4µs up to 5M, 0.6µs at 10M and 9µs at 20M:
 
 |rate|50.0%|90.0%|95.0%|99.0%|99.9%|99.99%|worst|
 |----|-----|-----|-----|-----|-----|------|-----|
-|   1M|0.68µs|0.8µs|0.87µs|2.74µs|5.9µs|16.0µs|33µs|
-|   4M|0.8µs|1.32µs|4.4µs|7.2µs|10.4µs|22.5µs|39µs|
-|   8M|1.94µs|6.3µs|8.2µs|9.9µs|15.2µs|46µs|59µs|
-|  16M|4.6µs|10.0µs|10.9µs|63µs|338µs|358µs|365µs|
-|  20M|8.4µs|11.8µs|13.7µs|391µs|518µs|524µs|528µs|
-|  23M|10.4µs|397µs|485µs|668µs|684µs|688µs|688µs|
-|23.4M|10.5µs|19.5µs|330µs|655µs|672µs|676µs|676µs|
+|   1M|0.38µs|0.49µs|0.54µs|0.72µs|5.4µs|37µs|124µs|
+|   3M|0.36µs|0.49µs|0.62µs|0.99µs|6.5µs|29µs|45µs|
+|   5M|0.38µs|0.68µs|0.83µs|1.55µs|7.1µs|37µs|51µs|
+|  10M|0.57µs|1.47µs|1.74µs|4.0µs|9.0µs|51µs|61µs|
+|  15M|1.58µs|2.7µs|3.3µs|19.7µs|221µs|238µs|242µs|
+|  20M|9.0µs|14.6µs|177µs|469µs|502µs|506µs|510µs|
+|  21M|10.6µs|401µs|578µs|610µs|618µs|618µs|623µs|
+|21.8M|754µs|819µs|831µs|860µs|868µs|881µs|881µs|
 
-![Latency percentiles, latencyThroughput profile, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-latency-throughput-percentiles.png)
+![Latency percentiles against the offered load, balanced profile, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-balanced-latency.png)
 
-For lower latency at moderate rates there is `PerformanceConfiguration.balancedPerformanceBuilder()`: three matching
-engine shards and command groups of up to 512 commands or 5µs. With the publishing thread it has six threads, and all of
-them fit one L3 domain of this machine, which keeps the median at 0.4µs up to 5M. On three order books of equal load it
-holds **21.8M operations per second with p99 under 1ms** (the lower of the two middle JVMs of six, they hold from 21.3M
-to 22.4M). Master cbb3c19, `PerfLatency#testLatencyBalanced`, quick sweep, median of six JVMs at each rate:
+Each bar is one offered load, from the 1st percentile at the bottom to the slowest message at the top. The dark marks are
+p50, p90, p99, p99.9 and so on. Bars that reach the top continue above 1ms.
 
-|rate|50.0%|90.0%|99.0%|99.9%|
-|----|-----|-----|-----|-----|
-|   1M|0.40µs|0.53µs|0.76µs|5.0µs|
-|   5M|0.39µs|0.71µs|1.5µs|6.6µs|
-|  10M|0.58µs|1.53µs|4.1µs|8.4µs|
-|  15M|1.61µs|2.65µs|12.9µs|232µs|
-|  20M|8.8µs|13.4µs|461µs|507µs|
-
-p50 and p99 of both profiles against the offered load, median of six JVMs at each rate (`latencyThroughput` in 0.1M
-steps, `balanced` at the rates of the quick sweep):
-
-![Latency vs offered load, latencyThroughput and balanced profiles, Revelator, AWS m8azn.3xlarge](docs/perf/aws-m8azn-latency-throughput-load.png)
-
-Benchmark configuration (`latencyThroughput` profile):
-- `PerformanceConfiguration.latencyThroughputPerformanceBuilder()`: one risk engine, four matching engine shards,
-  command groups of up to 512 commands or 100µs (`PerfLatency#testLatencyThroughput`).
-- Four order books of equal load, one per matching engine shard, margin trading.
-- 3,000,000 inbound messages per rate are distributed as follows: 15% GTC orders, 1.3% IOC orders, 8% cancel commands, 8% reduce commands, 68% move commands. About 3% of all messages are triggering one or more trades.
+Benchmark configuration (`PerfLatency#testLatencyBalanced`):
+- One risk engine, three matching engine shards, command groups of up to 512 commands or 5µs.
+- Three order books of equal load, one per matching engine shard, margin trading.
+- 3,000,000 inbound messages per rate are distributed as follows: 13% GTC orders, 1.8% IOC orders, 7% cancel commands, 7% reduce commands, 71% move commands. About 2% of all messages are triggering one or more trades.
 - 1,000 active user accounts.
-- A prefill target of 1,000 limit orders, shared equally by the four order books.
-- Every order has its own arrival time, at a constant interval (43ns~1µs depending on target throughput). The
+- A prefill target of 1,000 limit orders, shared equally by the three order books.
+- Every order has its own arrival time, at a constant interval (46ns~2µs depending on target throughput). The
   publishing thread sends all orders that have arrived by now encoded in one call, at most 32
   (`ExchangeApi.submitEncodedOrders`): single orders at low rates, batches when it is behind.
 - Latency results are only for risk processing and orders matching. Other stuff like network interface latency, IPC, journaling is not included.
 - BBO prices are not changing significantly throughout the test. No avalanche orders.
 - No coordinated omission effect for latency benchmark. Any processing delay affects measurements for next following messages.
 - GC is triggered prior/after running every benchmark cycle (3,000,000 messages).
-- Busy-spin waiting. The pipeline threads are pinned to cores of one L3 domain (`-Daffinity.reserved`), the publishing thread runs on other cores.
+- Busy-spin waiting. The five pipeline threads and the publishing thread are pinned to the six cores of one L3 domain
+  (`-Daffinity.reserved=fc0`). The median depends on that.
 - Ubuntu 22.04, kernel 6.8, no CPU isolation, 1 kHz timer tick. Oracle JDK 26.0.2.1, G1 with a 24 GB heap.
-- The table and the percentiles chart are of the JVM that holds 23.4M. The limit is the last rate before p99 passes 1ms
+- The table and the chart are of the JVM that holds 21.8M, in 0.1M steps. The limit is the last rate before p99 passes 1ms
   at two rates in a row; above it the queue grows and latency goes to milliseconds.
-- A single rate below the limit can pass 1ms too: about twice in 211 rates everything stops for 2ms, at any load and
-  with any group size. It is not GC, probably the virtual machine. From about 12M such a stop delays more than 1% of
-  the 3,000,000 messages.
+- A single rate below the limit can pass 1ms too: two or three times in a sweep of 210 rates everything stops for 2ms, at
+  any load. It is not GC, probably the virtual machine. From about 12M such a stop delays more than 1% of the 3,000,000
+  messages.
 
 ## Features
 - HFT optimized. Priority is a limit-order-move operation mean latency (currently ~0.5µs). Cancel operation takes ~0.7µs, placing new order ~1.0µs;
