@@ -194,7 +194,9 @@ public final class ExchangeApi {
             case ApiResumeUser user -> submitCommandAsync(RESUME_USER_TRANSLATOR, user);
             case ApiRemoveUser user -> submitCommandAsync(REMOVE_USER_TRANSLATOR, user);
             case ApiSuspendUser user -> submitCommandAsync(SUSPEND_USER_TRANSLATOR, user);
-            case ApiBinaryDataCommand binary -> submitBinaryCommandAsync(binary.data, binary.transferId, c -> c.resultCode);
+            case ApiBinaryDataCommand binary -> binary.hasExplicitTransferId
+                    ? submitBinaryCommandAsync(binary.data, binary.transferId, c -> c.resultCode)
+                    : submitBinaryDataAsync(binary.data);
             case ApiPersistState persist -> submitPersistCommandAsync(persist);
             case ApiReset reset -> submitCommandAsync(RESET_TRANSLATOR, reset);
             case ApiNop nop -> submitCommandAsync(NOP_TRANSLATOR, nop);
@@ -341,7 +343,7 @@ public final class ExchangeApi {
                     OrderCommandType.BINARY_DATA_COMMAND,
                     data,
                     data.getBinaryCommandTypeCode(),
-                    (int) System.nanoTime(), // can be any value because sequence is used for result identification, not transferId
+                    (int) System.nanoTime(), // Frames are grouped by transfer ID, futures by sequence.
                     seq -> {
                         registeredSeq[0] = seq;
                         registerPromise(seq, orderCommand -> future.complete(orderCommand.resultCode), future);
