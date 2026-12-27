@@ -70,8 +70,19 @@ public final class PerfLatency {
      */
     @Test
     public void testLatencyThroughput() {
-        final PerformanceConfiguration.PerformanceConfigurationBuilder cfg =
-                PerformanceConfiguration.latencyThroughputPerformanceBuilder();
+        latencyAtHighRates(PerformanceConfiguration.latencyThroughputPerformanceBuilder());
+    }
+
+    /**
+     * As {@link #testLatencyThroughput()} with the balanced profile: 1 RE / 3 ME, three symbols of equal load. Give it
+     * six CPUs of one L3 cache with {@code -Daffinity.reserved}, for example {@code fc0} for CPUs 6 to 11.
+     */
+    @Test
+    public void testLatencyBalanced() {
+        latencyAtHighRates(PerformanceConfiguration.balancedPerformanceBuilder());
+    }
+
+    private static void latencyAtHighRates(final PerformanceConfiguration.PerformanceConfigurationBuilder cfg) {
         final Integer ring = Integer.getInteger("perf.latency.ring");
         if (ring != null) {
             cfg.ringBufferSize(ring);
