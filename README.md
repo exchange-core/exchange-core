@@ -105,7 +105,7 @@ Benchmark configuration (`latencyThroughput` profile):
 - `PerformanceConfiguration.latencyThroughputPerformanceBuilder()`: one risk engine, four matching engine shards,
   command groups of up to 512 commands or 100µs (`PerfLatency#testLatencyThroughput`).
 - Four order books of equal load, one per matching engine shard, margin trading.
-- 3,000,000 inbound messages per rate are distributed as follows: 9% GTC orders, 3% IOC orders, 6% cancel commands, 82% move commands. About 6% of all messages are triggering one or more trades.
+- 3,000,000 inbound messages per rate are distributed as follows: 15% GTC orders, 1.3% IOC orders, 8% cancel commands, 8% reduce commands, 68% move commands. About 3% of all messages are triggering one or more trades.
 - 1,000 active user accounts.
 - A prefill target of 1,000 limit orders, shared equally by the four order books.
 - Every order has its own arrival time, at a constant interval (43ns~1µs depending on target throughput). The
