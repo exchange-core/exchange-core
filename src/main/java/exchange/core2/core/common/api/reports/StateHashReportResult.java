@@ -130,8 +130,7 @@ public final class StateHashReportResult implements ReportResult {
             final int prime = 59;
             int result = 1;
             result = result * prime + this.moduleId;
-            var submodule = this.submodule;
-            result = result * prime + (submodule == null ? 43 : submodule.hashCode());
+            result = result * prime + (submodule == null ? 43 : submodule.code);
             return result;
         }
     }
