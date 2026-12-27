@@ -100,6 +100,17 @@ to 22.4M). Master cbb3c19, `PerfLatency#testLatencyBalanced`, quick sweep, media
 |  15M|1.61µs|2.65µs|12.9µs|232µs|
 |  20M|8.8µs|13.4µs|461µs|507µs|
 
+The maximum depends on the number of order books and on how evenly they are loaded. The same quick sweep with 12 order
+books, one of them busier than the others (the busy order book is set by a test change that is not in this repository;
+p50 is the median of six JVMs, the maximum is of the lower of the two middle ones):
+
+|load of the busiest order book|`balanced`: p50 at 5M|p50 at 10M|holds|`latencyThroughput`: p50 at 5M|p50 at 10M|holds|
+|----|-----|-----|-----|-----|-----|-----|
+|1/12, all equal|0.42µs|0.90µs|17.3M|1.02µs|2.9µs|20.8M|
+|40%|0.41µs|0.94µs|15.2M|1.00µs|3.0µs|16.9M|
+|60%|0.39µs|0.99µs|13.9M|1.01µs|3.3µs|14.8M|
+|80%|0.35µs|0.97µs|13.3M|1.05µs|3.6µs|13.7M|
+
 Benchmark configuration (`latencyThroughput` profile):
 - `PerformanceConfiguration.latencyThroughputPerformanceBuilder()`: one risk engine, four matching engine shards,
   command groups of up to 512 commands or 100µs (`PerfLatency#testLatencyThroughput`).
