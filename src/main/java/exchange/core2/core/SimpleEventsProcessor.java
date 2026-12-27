@@ -52,7 +52,8 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
 
     private void sendTradeEvents(OrderCommand cmd) {
         final MatcherTradeEvent firstEvent = cmd.matcherEvent;
-        if (firstEvent == null) {
+        // Report chains contain only binary events and are decoded by ExchangeApi after this callback.
+        if (firstEvent == null || firstEvent.eventType == MatcherEventType.BINARY_EVENT) {
             return;
         }
 
