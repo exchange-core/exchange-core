@@ -74,7 +74,7 @@ public final class StateHashReportQuery implements ReportQuery<StateHashReportRe
 
         hashCodes.put(
                 StateHashReportResult.createKey(moduleId, StateHashReportResult.SubmoduleType.RISK_SYMBOL_SPEC_PROVIDER),
-                riskEngine.getBinaryCommandsProcessor().stateHash());
+                riskEngine.getSymbolSpecificationProvider().stateHash());
 
         hashCodes.put(
                 StateHashReportResult.createKey(moduleId, StateHashReportResult.SubmoduleType.RISK_USER_PROFILE_SERVICE),
