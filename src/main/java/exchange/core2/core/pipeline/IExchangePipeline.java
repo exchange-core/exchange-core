@@ -52,8 +52,7 @@ public interface IExchangePipeline extends ICommandPublisher {
 
     /**
      * Drops report events and order book snapshots once results consumers and promises have seen them.
-     * R2 runs in parallel but does not depend on either: it skips binary events and takes the best order book
-     * prices from the price fields the matching engine fills.
+     * R2 runs in parallel but ignores binary events and order book queries.
      *
      * @param cmd command whose large response references can be released
      */

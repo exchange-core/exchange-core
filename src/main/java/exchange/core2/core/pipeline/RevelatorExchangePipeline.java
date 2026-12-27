@@ -273,14 +273,11 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         for (int r = 0; r < riskCount; r++) {
             final RiskTwoStepHandler handler = new RiskTwoStepHandler(
                     r,
-                    meRouter,
                     riskEngines.get(r),
                     orderCommands,
                     r1ResultCodes[r],
                     r1BinaryEvents[r],
-                    meResultCodes,
-                    mePrice,
-                    meReserveBidPrice);
+                    meResultCodes);
             final TwoStepFlowProcessor proc = new TwoStepFlowProcessor(
                     handler,
                     readersFence,
@@ -801,39 +798,30 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     private static final class RiskTwoStepHandler implements TwoStepMessageHandler {
 
         private final int shardId;
-        private final SymbolShardRouter meRouter;
         private final RiskEngine riskEngine;
         private final OrderCommand[] orderCommands;
         private final int orderCommandsMask;
         private final ObjectColumn<CommandResultCode> r1Result;
         private final ObjectColumn<MatcherTradeEvent> r1BinaryEvents;
         private final ObjectColumn<CommandResultCode>[] meResultCodes;
-        private final LongColumn[] mePrice;
-        private final LongColumn[] meReserveBidPrice;
 
         private final OrderCommand r1Cmd = new StageCommand();
         private final OrderCommand r2Cmd = new StageCommand();
         private long currentGroup = 0L;
 
         RiskTwoStepHandler(final int shardId,
-                           final SymbolShardRouter meRouter,
                            final RiskEngine riskEngine,
                            final OrderCommand[] orderCommands,
                            final ObjectColumn<CommandResultCode> r1Result,
                            final ObjectColumn<MatcherTradeEvent> r1BinaryEvents,
-                           final ObjectColumn<CommandResultCode>[] meResultCodes,
-                           final LongColumn[] mePrice,
-                           final LongColumn[] meReserveBidPrice) {
+                           final ObjectColumn<CommandResultCode>[] meResultCodes) {
             this.shardId = shardId;
-            this.meRouter = meRouter;
             this.riskEngine = riskEngine;
             this.orderCommands = orderCommands;
             this.orderCommandsMask = orderCommands.length - 1;
             this.r1Result = r1Result;
             this.r1BinaryEvents = r1BinaryEvents;
             this.meResultCodes = meResultCodes;
-            this.mePrice = mePrice;
-            this.meReserveBidPrice = meReserveBidPrice;
         }
 
         @Override
@@ -950,21 +938,9 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
                     // every shard: trades settle makers of all users; E reads the same command concurrently
                     final OrderCommand cmd = orderCommands[(int) frameOrdinal & orderCommandsMask];
-                    if (cmd.matcherEvent != null || cmd.marketData != null) {
+                    if (cmd.matcherEvent != null || cmd.hasRiskPrices) {
                         riskEngine.handlerRiskRelease(frameOrdinal, cmd);
                     }
-                }
-                case ORDER_BOOK_REQUEST -> {
-                    final int m = meRouter.shardOf(OrderCommandFrame.readSymbol(buffer, index));
-                    final CommandResultCode res = meResultCodes[m].get(frameOrdinal);
-                    if (res != CommandResultCode.SUCCESS) {
-                        return;
-                    }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
-                    r2Cmd.resultCode = res;
-                    r2Cmd.price = mePrice[m].get(frameOrdinal);
-                    r2Cmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
-                    riskEngine.handlerRiskRelease(frameOrdinal, r2Cmd);
                 }
                 case BINARY_DATA_COMMAND -> {
                     if (OrderCommandFrame.readSymbol(buffer, index) == -1) {
@@ -1180,7 +1156,6 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     eCmd.resultCode = meResultCodes[m].get(frameOrdinal);
                     eCmd.price = mePrice[m].get(frameOrdinal);
                     eCmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
-                    // R2 reads only best prices on ORDER_BOOK_REQUEST, so E can safely clear the snapshot reference.
                     eCmd.marketData = meMarketData[m].getAndClear(frameOrdinal);
                 }
                 case ADD_USER, BALANCE_ADJUSTMENT, SUSPEND_USER, RESUME_USER, REMOVE_USER -> {

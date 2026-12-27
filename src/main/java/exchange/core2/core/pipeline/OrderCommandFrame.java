@@ -181,6 +181,7 @@ public final class OrderCommandFrame {
         dst.resultCode = CommandResultCode.NEW;
         dst.matcherEvent = null;
         dst.marketData = null;
+        dst.hasRiskPrices = false;
     }
 
     /**
@@ -282,5 +283,6 @@ public final class OrderCommandFrame {
         dst.resultCode = CommandResultCode.NEW;
         dst.matcherEvent = null;
         dst.marketData = null;
+        dst.hasRiskPrices = false;
     }
 }

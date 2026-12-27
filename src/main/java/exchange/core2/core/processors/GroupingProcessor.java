@@ -157,6 +157,7 @@ public final class GroupingProcessor implements EventProcessor {
                         }
 
                         commandClock.stamp(cmd, clockNs, groupingEnabled);
+                        cmd.hasRiskPrices = false;
 
                         if (!groupingEnabled) {
                             // TODO pooling

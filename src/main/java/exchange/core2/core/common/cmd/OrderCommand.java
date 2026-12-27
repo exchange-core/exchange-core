@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 public class OrderCommand implements IOrder {
 
     public static final int LEGACY_WITHDRAWAL_REPLAY = 1 << 1;
+    public static final int LEGACY_L2_REPLAY = 1 << 2;
 
     public OrderCommandType command;
 
@@ -75,6 +76,22 @@ public class OrderCommand implements IOrder {
     // trade events chain
     public MatcherTradeEvent matcherEvent;
 
+    // Matching to risk release only. The public snapshot may omit either side or be absent.
+    public boolean hasRiskPrices;
+    public long riskAskPrice;
+    public long riskBidPrice;
+
+    public void setRiskPrices(final long ask, final long bid) {
+        riskAskPrice = ask;
+        riskBidPrice = bid;
+        hasRiskPrices = true;
+    }
+
+    public void setRiskPrices(final L2MarketData snapshot) {
+        setRiskPrices(snapshot.askSize == 0 ? Long.MAX_VALUE : snapshot.askPrices[0],
+                snapshot.bidSize == 0 ? 0 : snapshot.bidPrices[0]);
+    }
+
     // optional market data
     public L2MarketData marketData;
 
@@ -105,6 +122,7 @@ public class OrderCommand implements IOrder {
         resultCode = CommandResultCode.NEW;
         matcherEvent = null;
         marketData = null;
+        hasRiskPrices = false;
     }
 
     public static OrderCommand newOrder(OrderType orderType, UUID orderId, UUID uid, long price, long reserveBidPrice, long size, OrderAction action) {

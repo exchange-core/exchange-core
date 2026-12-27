@@ -267,6 +267,14 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     }
 
 
+    // On disk the bit marks per-order pricing. In memory only legacy replay needs a flag.
+    private static int translateOrderFlags(final OrderCommandType type, final int flags) {
+        return switch (type) {
+            case PLACE_ORDER, MOVE_ORDER, CANCEL_ORDER, REDUCE_ORDER -> flags ^ OrderCommand.LEGACY_L2_REPLAY;
+            default -> flags;
+        };
+    }
+
     // single threaded
     @Override
     public void writeToJournal(OrderCommand cmd, long dSeq, boolean eob) throws IOException {
@@ -319,7 +327,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         buffer.put(opcode);
         buffer.putLong(journalSeq); // 8 bytes - can be compressed as delta
         buffer.putLong(cmd.timestamp); // 8 bytes - can be compressed as delta
-        buffer.putInt(cmd.serviceFlags & ~OrderCommand.LEGACY_WITHDRAWAL_REPLAY);
+        buffer.putInt(translateOrderFlags(cmdType, cmd.serviceFlags & ~OrderCommand.LEGACY_WITHDRAWAL_REPLAY));
         buffer.putLong(cmd.eventsGroup); // 8 bytes - can be compressed as delta
 
         if (debug)
@@ -683,7 +691,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                 final long seq = jr.readLong();
 
                 final long timestampNs = jr.readLong();
-                final int serviceFlags = jr.readInt();
+                final int journalFlags = jr.readInt();
                 final long eventsGroup = jr.readLong();
                 final boolean hasOrderFees = cmd == PLACE_ORDER_WITH_FEES;
                 final OrderCommandType cmdType = switch (cmd) {
@@ -692,6 +700,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     default -> OrderCommandType.fromCode(cmd);
                 };
 
+                final int serviceFlags = translateOrderFlags(cmdType, journalFlags);
                 if (seq != lastSeq.value + 1) {
                     log.warn("Sequence gap {}->{} ({})", lastSeq, seq, seq - lastSeq.value);
 //                    log.debug("timestampNs={} eventsGroup={} serviceFlags={} cmdType={}", timestampNs, eventsGroup, serviceFlags, cmdType);

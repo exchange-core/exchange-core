@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import static exchange.core2.core.pipeline.OrderCommandFrame.PAYLOAD_LONGS;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -97,7 +98,9 @@ class OrderCommandFrameTest {
         OrderCommandFrame.encode(cancel, frame, 0);
 
         final OrderCommand dst = place();
+        dst.setRiskPrices(101, 100);
         OrderCommandFrame.decode(frame, 0, dst);
+        assertFalse(dst.hasRiskPrices);
         assertEquals(OrderCommandType.CANCEL_ORDER, dst.command);
         assertNull(dst.action);
         assertNull(dst.orderType);

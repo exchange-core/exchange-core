@@ -87,7 +87,6 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
     private final boolean cfgIgnoreRiskProcessing;
     private final boolean cfgMarginTradingEnabled;
-    private final int cfgL2RefreshDepth;
 
     private final ISerializationProcessor serializationProcessor;
 
@@ -184,7 +183,6 @@ public final class RiskEngine implements WriteBytesMarshallable {
         final OrdersProcessingConfiguration ordersProcCfg = exchangeConfiguration.getOrdersProcessingCfg();
         this.cfgIgnoreRiskProcessing = ordersProcCfg.getRiskProcessingMode() == OrdersProcessingConfiguration.RiskProcessingMode.NO_RISK_PROCESSING;
         this.cfgMarginTradingEnabled = ordersProcCfg.getMarginTradingMode() == OrdersProcessingConfiguration.MarginTradingMode.MARGIN_TRADING_ENABLED;
-        this.cfgL2RefreshDepth = exchangeConfiguration.getPerformanceCfg().getL2RefreshDepth();
     }
 
     public static class LastPriceCacheRecord implements BytesMarshallable, StateHash {
@@ -718,20 +716,10 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
         final int symbol = cmd.symbol;
 
-        if (cmd.command == OrderCommandType.ORDER_BOOK_REQUEST) {
-            // The results stage may release the snapshot while R2 runs, so the matching engine copies the best prices.
-            // A zero-depth request omits both sides even when the book has orders.
-            if (cfgMarginTradingEnabled && cmd.resultCode == CommandResultCode.SUCCESS && cmd.size != 0) {
-                updateLastPrice(symbol, cmd.price, cmd.reserveBidPrice);
-            }
-            return false;
-        }
-
-        final L2MarketData marketData = cmd.marketData;
         MatcherTradeEvent mte = cmd.matcherEvent;
 
         // skip events processing if no events (or if contains BINARY EVENT)
-        if (marketData == null && (mte == null || mte.eventType == MatcherEventType.BINARY_EVENT)) {
+        if (!cmd.hasRiskPrices && (mte == null || mte.eventType == MatcherEventType.BINARY_EVENT)) {
             if (symbolRemovalPending) {
                 completeSymbolRemoval(cmd);
             }
@@ -782,11 +770,8 @@ public final class RiskEngine implements WriteBytesMarshallable {
             }
         }
 
-        // A zero-depth refresh omits prices even when the book is not empty.
-        if (marketData != null && cfgMarginTradingEnabled && cfgL2RefreshDepth != 0) {
-            updateLastPrice(symbol,
-                    (marketData.askSize != 0) ? marketData.askPrices[0] : Long.MAX_VALUE,
-                    (marketData.bidSize != 0) ? marketData.bidPrices[0] : 0);
+        if (cmd.hasRiskPrices) {
+            updateLastPrice(symbol, cmd.riskAskPrice, cmd.riskBidPrice);
         }
 
         return false;

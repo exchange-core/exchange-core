@@ -531,7 +531,7 @@ class RevelatorPipelineIntegrationTest {
                     .symbol(SYM_SPOT_1.symbolId).uid(users.get(3)).orderId(TestConstants.orderIdOf(201))
                     .build(), 2005)));
 
-            // Futures margin trades + withdrawal margin check (NSF) + ORDER_BOOK_REQUEST (updates lastPriceCache in R2)
+            // Futures margin trades + withdrawal margin check (NSF) + ORDER_BOOK_REQUEST
             snapshots.add(exec(api, withTs(ApiPlaceOrder.builder()
                     .symbol(SYM_FUTURES_2.symbolId).uid(users.get(4)).orderId(TestConstants.orderIdOf(301))
                     .action(OrderAction.ASK).orderType(OrderType.GTC).price(2000).size(10).build(), 3001)));
