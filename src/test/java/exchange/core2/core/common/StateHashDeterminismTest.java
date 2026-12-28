@@ -15,11 +15,15 @@
  */
 package exchange.core2.core.common;
 
+import exchange.core2.core.common.api.binary.BatchAddSymbolsCommand;
 import exchange.core2.core.common.api.reports.StateHashReportResult;
 import exchange.core2.core.orderbook.OrderBookDirectImpl.DirectOrder;
+import exchange.core2.tests.util.TestConstants;
 import net.openhft.chronicle.bytes.Bytes;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
+import java.util.List;
 import java.util.TreeMap;
 
 import static exchange.core2.core.common.api.reports.StateHashReportResult.SubmoduleType.MATCHING_ORDER_BOOKS;
@@ -60,5 +64,23 @@ class StateHashDeterminismTest {
         hashes.put(createKey(0, MATCHING_ORDER_BOOKS), -31);
         hashes.put(createKey(2, RISK_USER_PROFILE_SERVICE), 17);
         assertEquals(3_601_735, new StateHashReportResult(hashes).getStateHash());
+    }
+
+    @Test
+    void equalSymbolSpecificationsAndBatchCommandsHashEqually() {
+        final var a = TestConstants.SYMBOLSPEC_EUR_USD;
+        final var b = new CoreSymbolSpecification(a.symbolId, a.type, a.baseCurrency, a.quoteCurrency,
+                a.baseScaleK, a.quoteScaleK, a.takerFee, a.makerFee, a.marginBuy, a.marginSell);
+
+        assertEquals(a, b);
+        assertEquals(a.stateHash(), b.stateHash());
+        assertEquals(a.hashCode(), b.hashCode());
+        assertEquals(a.stateHash(), a.hashCode());
+
+        final var batchA = new BatchAddSymbolsCommand(a);
+        final var batchB = new BatchAddSymbolsCommand(b);
+        assertEquals(batchA, batchB);
+        assertEquals(batchA.hashCode(), batchB.hashCode());
+        assertEquals(1, new HashSet<>(List.of(batchA, batchB)).size());
     }
 }

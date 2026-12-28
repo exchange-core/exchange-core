@@ -98,6 +98,21 @@ public final class CoreSymbolSpecification implements WriteBytesMarshallable, St
     }
 
     @Override
+    public int hashCode() {
+        return Objects.hash(
+                symbolId,
+                type.getCode(),
+                baseCurrency,
+                quoteCurrency,
+                baseScaleK,
+                quoteScaleK,
+                takerFee,
+                makerFee,
+                marginBuy,
+                marginSell);
+    }
+
+    @Override
     public boolean equals(Object o) {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
