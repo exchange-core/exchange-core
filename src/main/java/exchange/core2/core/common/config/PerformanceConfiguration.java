@@ -207,7 +207,7 @@ public final class PerformanceConfiguration {
      * another L3 cache the median is as high as with four matching engines.
      * <p>
      * On an EPYC 9R05 with three symbols of equal load the median is 0.4 us up to 5M/s and 0.6 us at 10M/s (with four
-     * matching engines 0.6-1 us and 2.7 us), and it holds about 22M/s instead of 24-25M/s. The time limit of 5 us
+     * matching engines 0.6-1 us and 2.7 us), and it holds about 24M/s instead of 25M/s. The time limit of 5 us
      * instead of 100 us lowers p99 2 to 5 times up to 10M/s, to 1.5 us at 5M/s, and does not change the maximum here.
      */
     public static PerformanceConfigurationBuilder balancedPerformanceBuilder() {
