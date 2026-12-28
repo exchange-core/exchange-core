@@ -103,17 +103,17 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     // Measured on a Xeon Gold 6244 with 1 risk and 1 matching engine, saturated. Risk: ME gets work soon after a group
     // boundary; 4 and 1 are slower than 16, 256 is slower too.
     private static final int RISK_RELEASE_EVERY = 16;
-    // Matching: this many with groups of 512 and more. On an EPYC 9R05 with 4 matching engines, groups of 512 or 100 us
-    // and 25-26M/s offered, 25.1M/s go through with 256 and 23.2M/s with 128.
-    private static final int MATCHING_RELEASE_EVERY_MAX = 256;
-    // Shorter groups: a quarter of the group. With groups of 256 it is 64: 7.0 MT/s, 6.5 with 256 and 6.1 with 16,
-    // probably because results and R2 follow ME too closely then and take its cache lines (measured when ME wrote order
-    // results to columns).
-    private static final int MATCHING_SHORT_GROUP = 512;
+    // Matching: a quarter of the group, but not more than this. R2 cannot finish a group, and R1 start the next one,
+    // before the matching engines release its end, so a long interval costs time at every group boundary. Highest
+    // rate with p99 below 1 ms, 3 matching engines, groups of 512 or 5 us: EPYC 9R05 22.0M/s with 256 and 23.8M/s
+    // with 64, Xeon Gold 6244 10.4M/s and 11.5M/s; 32 is not faster on the 6244. With groups of 256 and one matching
+    // engine 16 is slower than 64, 6.1 and 7.0 MT/s, probably because results and R2 follow ME too closely then and
+    // take its cache lines (measured when ME wrote order results to columns).
+    private static final int MATCHING_RELEASE_EVERY_MAX = 64;
 
     /** @return commands a matching engine handles before it lets the next stages have them, see above */
     static int matchingReleaseEvery(final int msgsInGroupLimit) {
-        return msgsInGroupLimit < MATCHING_SHORT_GROUP ? Math.max(1, msgsInGroupLimit / 4) : MATCHING_RELEASE_EVERY_MAX;
+        return Math.max(1, Math.min(MATCHING_RELEASE_EVERY_MAX, msgsInGroupLimit / 4));
     }
 
     private final int logicalRingBufferSize;
