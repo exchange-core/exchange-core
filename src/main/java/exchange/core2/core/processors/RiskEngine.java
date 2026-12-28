@@ -49,8 +49,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Stateful risk engine
@@ -369,7 +371,16 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
         } else if (message instanceof BatchAddAccountsCommand) {
 
-            ((BatchAddAccountsCommand) message).getUsers().forEach((uid, accounts) -> {
+            final Map<UUID, IntLongHashMap> users = ((BatchAddAccountsCommand) message).getUsers();
+            if (users == null) {
+                log.warn("BatchAddAccountsCommand with null users");
+                return CommandResultCode.VALID_FOR_MATCHING_ENGINE;
+            }
+            users.forEach((uid, accounts) -> {
+                if (uid == null || accounts == null) {
+                    log.warn("BatchAddAccountsCommand entry with null uid/accounts");
+                    return;
+                }
                 final long uidHi = uid.getMostSignificantBits();
                 final long uidLo = uid.getLeastSignificantBits();
                 if (userProfileService.addEmptyUserProfile(uidHi, uidLo)) {
