@@ -44,10 +44,13 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
-import java.util.NavigableMap;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.function.Function;
 
 public final class DiskSerializationProcessor implements ISerializationProcessor {
@@ -71,6 +74,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     private final Path folder;
 
     private final long baseSeq;
+    private final AtomicLong nextSnapshotId;
 
     private final ByteBuffer journalWriteBuffer;
     private final ByteBuffer lz4WriteBuffer;
@@ -125,6 +129,8 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         this.folder = Paths.get(diskConfig.getStorageFolder());
         this.baseSnapshotId = initStateCfg.getSnapshotId();
         this.baseSeq = initStateCfg.getSnapshotBaseSeq();
+        final long maxSnapshotId = findMaxSnapshotId();
+        this.nextSnapshotId = new AtomicLong(maxSnapshotId == Long.MAX_VALUE ? Long.MAX_VALUE : maxSnapshotId + 1);
 
         final PerformanceConfiguration perfCfg = exchangeConfig.getPerformanceCfg();
 
@@ -155,6 +161,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                              int instanceId,
                              WriteBytesMarshallable obj) {
 
+        registerSnapshotId(snapshotId);
         final Path path = resolveSnapshotPath(snapshotId, type, instanceId);
 
         log.debug("Writing state into file {} ...", path);
@@ -900,6 +907,70 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         } catch (IOException ex) {
             throw new UncheckedIOException("Could not remove the incomplete record from journal file " + file, ex);
         }
+    }
+
+    @Override
+    public long generateSnapshotId() {
+        while (true) {
+            final long current = nextSnapshotId.get();
+            if (current == Long.MAX_VALUE) {
+                throw new IllegalStateException("Snapshot id space exhausted for exchange '" + exchangeId + "'");
+            }
+            if (nextSnapshotId.compareAndSet(current, current + 1)) {
+                return current;
+            }
+        }
+    }
+
+    @Override
+    public void registerSnapshotId(long snapshotId) {
+        if (snapshotId <= 0) {
+            return;
+        }
+        final long next = snapshotId == Long.MAX_VALUE ? Long.MAX_VALUE : snapshotId + 1;
+        nextSnapshotId.updateAndGet(current -> Math.max(current, next));
+    }
+
+    private long findMaxSnapshotId() {
+        long max = 0;
+        if (Files.isDirectory(folder)) {
+            final Pattern pattern = Pattern.compile(
+                    Pattern.quote(exchangeId) + "_snapshot_(\\d+)_(RE|ME)(\\d+)\\.ecs");
+            try (final Stream<Path> files = Files.list(folder)) {
+                final Iterator<Path> iterator = files.iterator();
+                while (iterator.hasNext()) {
+                    final Matcher matcher = pattern.matcher(iterator.next().getFileName().toString());
+                    if (matcher.matches()) {
+                        try {
+                            max = Math.max(max, Long.parseLong(matcher.group(1)));
+                        } catch (NumberFormatException ignored) {
+                            // Ignore an unparseable id; generated ids still avoid readable ids.
+                        }
+                    }
+                }
+            } catch (IOException ex) {
+                log.warn("Could not list snapshot directory {} for snapshot ids: {}", folder, ex.getMessage());
+            }
+        }
+        final Path mainLog = resolveMainLogPath();
+        if (Files.exists(mainLog)) {
+            final Pattern pattern = Pattern.compile("snapshotId=(-?\\d+)");
+            try (final Stream<String> lines = Files.lines(mainLog, java.nio.charset.StandardCharsets.UTF_8)) {
+                final Iterator<String> iterator = lines.iterator();
+                while (iterator.hasNext()) {
+                    final Matcher matcher = pattern.matcher(iterator.next());
+                    if (matcher.find()) {
+                        try {
+                            max = Math.max(max, Long.parseLong(matcher.group(1)));
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            } catch (IOException | UncheckedIOException ex) {
+                log.warn("Could not scan main log {} for snapshot ids: {}", mainLog, ex.getMessage());
+            }
+        }
+        return max;
     }
 
     @Override

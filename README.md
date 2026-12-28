@@ -362,6 +362,7 @@ System.out.println("LTC fees collected: " + totalsReport.get().getFees().get(cur
 
 With `SerializationConfiguration.DISK_JOURNALING`, schedule snapshots in your application.
 Submit `ApiPersistState.builder().dumpId(snapshotId).build()` with a unique, nonzero ID and check for `CommandResultCode.SUCCESS`.
+When `dumpId` is omitted (zero), the exchange generates a unique nonzero ID, starting after the highest ID already on disk, and writes the chosen ID back to the `ApiPersistState` instance before publishing the command.
 
 The journal writes batches to disk. A command result can arrive while the command is still in the journal buffer,
 so an abrupt stop can lose buffered commands, including commands that returned `SUCCESS`. A normal

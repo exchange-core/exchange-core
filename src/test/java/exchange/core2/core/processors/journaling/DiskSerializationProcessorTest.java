@@ -54,6 +54,31 @@ import static org.mockito.Mockito.when;
 
 class DiskSerializationProcessorTest {
 
+
+    @Test
+    void generatedSnapshotIdsIncreaseAcrossRestartsAndAvoidExplicitIds(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "generated";
+        Files.writeString(journalDirectory.resolve(exchangeId + "_snapshot_5_ME0.ecs"), "");
+        Files.writeString(journalDirectory.resolve(exchangeId + "_snapshot_5_RE0.ecs"), "");
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                "0 seq=1 timestampNs=1 snapshotId=5 type=RE instance=0 journalSeq=50\n");
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.cleanStartJournaling(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(6L, processor.generateSnapshotId());
+        assertEquals(7L, processor.generateSnapshotId());
+        processor.registerSnapshotId(20L);
+        assertEquals(21L, processor.generateSnapshotId());
+
+        Files.writeString(journalDirectory.resolve(exchangeId + "_snapshot_20_ME0.ecs"), "");
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                "0 seq=2 timestampNs=2 snapshotId=20 type=RE instance=0 journalSeq=60\n",
+                StandardOpenOption.APPEND);
+        final var restarted = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(21L, restarted.generateSnapshotId());
+    }
+
     @Test
     void shutdownBeforeFirstJournaledCommand(@TempDir Path journalDirectory) throws IOException {
         final LZ4Compressor compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
