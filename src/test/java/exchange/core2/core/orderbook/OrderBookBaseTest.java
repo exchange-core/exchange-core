@@ -22,7 +22,9 @@ import exchange.core2.tests.util.TestConstants;
 import net.openhft.chronicle.bytes.Bytes;
 import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.OrderAction;
+import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.config.OrdersProcessingConfiguration;
+import exchange.core2.core.utils.CoreArithmeticUtils;
 import exchange.core2.core.common.L2MarketData;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
@@ -438,6 +440,47 @@ public abstract class OrderBookBaseTest {
 
         List<MatcherTradeEvent> events = cmd.extractEvents();
         assertThat(events.size(), is(0));
+    }
+
+    @Test
+    public void shouldMoveSamePriceToBackAndValidateZeroPrice() {
+        clearOrderBook();
+
+        final long price = 100L;
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(4001L), UID_1, price, 0L, 1L, ASK), SUCCESS);
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(4002L), UID_1, price, 0L, 1L, ASK), SUCCESS);
+
+        // moving to the same price removes and reinserts the order, so it loses FIFO priority
+        processAndValidate(OrderCommand.update(TestConstants.orderIdOf(4001L), UID_1, price), SUCCESS);
+
+        final OrderCommand iocBid = OrderCommand.newOrder(IOC, TestConstants.orderIdOf(4003L), UID_2, price, MAX_PRICE, 1L, BID);
+        processAndValidate(iocBid, SUCCESS);
+        final List<MatcherTradeEvent> events = iocBid.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventTrade(events.get(0), 4002L, price, 1L);
+        assertNotNull(orderById(4001L));
+        assertNull(orderById(4002L));
+
+        // a zero price is validated and acted on, not treated as "keep the current price"
+        final CoreSymbolSpecification spec = getCoreSymbolSpec();
+        final IOrder remainingAsk = orderById(4001L);
+        final boolean feeRejectsZeroAsk = spec.type == SymbolType.CURRENCY_EXCHANGE_PAIR
+                && CoreArithmeticUtils.bidHoldFee(remainingAsk.getOrderTakerFee(), remainingAsk.getOrderMakerFee(), spec) > 0L;
+
+        final OrderCommand zeroMove = OrderCommand.update(TestConstants.orderIdOf(4001L), UID_1, 0L);
+        processAndValidate(zeroMove, feeRejectsZeroAsk ? RISK_ASK_PRICE_LOWER_THAN_FEE : SUCCESS);
+        assertThat(zeroMove.extractEvents().size(), is(0));
+
+        final L2MarketData snapshot = orderBook.getL2MarketDataSnapshot(10);
+        assertThat(snapshot.askSize, is(1));
+        assertThat(snapshot.askVolumes[0], is(1L));
+        if (feeRejectsZeroAsk) {
+            assertThat(orderById(4001L).getPrice(), is(price));
+            assertThat(snapshot.askPrices[0], is(price));
+        } else {
+            assertThat(orderById(4001L).getPrice(), is(0L));
+            assertThat(snapshot.askPrices[0], is(0L));
+        }
     }
 
     // ------------------------ MATCHING TESTS -----------------------
