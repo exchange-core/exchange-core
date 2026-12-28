@@ -19,6 +19,7 @@ import com.lmax.disruptor.RingBuffer;
 import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.OrderType;
+import exchange.core2.core.common.api.ApiPersistState;
 import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
@@ -26,6 +27,8 @@ import net.jpountz.lz4.LZ4Factory;
 import org.agrona.collections.LongLongConsumer;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.ObjLongConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -108,6 +111,42 @@ class CommandPublicationTest {
             assertThrows(IllegalStateException.class, () -> publisher.publish((cmd, type) -> cmd.command = type, OrderCommandType.NOP));
             assertThrows(IllegalStateException.class, () -> publisher.publishBatch(1, (cmd, seq, i) -> {}, null));
         }
+    }
+
+
+    @Test
+    void explicitPersistIdAdvancesLocalFallbackSequence() {
+        final class Publisher implements ICommandPublisher {
+            final List<OrderCommand> published = new ArrayList<>();
+
+            public int getBufferSize() {
+                return 8;
+            }
+
+            public long publish(ObjLongConsumer<OrderCommand> translator) {
+                throw new AssertionError();
+            }
+
+            public void publishBatch(int count, BatchTranslator translator, LongLongConsumer beforePublish) {
+                final long low = published.size();
+                for (int i = 0; i < count; i++) {
+                    final OrderCommand command = new OrderCommand();
+                    translator.translate(command, low + i, i);
+                    published.add(command);
+                }
+                if (beforePublish != null) {
+                    beforePublish.accept(low, low + count - 1);
+                }
+            }
+        }
+        final var publisher = new Publisher();
+        final var api = new ExchangeApi(publisher, LZ4Factory.fastestJavaInstance().fastCompressor());
+        api.submitCommandAsync(ApiPersistState.builder().dumpId(10).build());
+        api.submitCommandAsync(ApiPersistState.builder().build());
+        assertEquals(10, publisher.published.get(0).orderIdLo);
+        assertEquals(10, publisher.published.get(1).orderIdLo);
+        assertEquals(11, publisher.published.get(2).orderIdLo);
+        assertEquals(11, publisher.published.get(3).orderIdLo);
     }
 
     @Test

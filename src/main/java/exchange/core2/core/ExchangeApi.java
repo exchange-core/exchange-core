@@ -535,6 +535,7 @@ public final class ExchangeApi {
             }
         }
         final long dumpId = chosenDumpId;
+        observeLocalSnapshotId(dumpId);
         snapshotIdObserver.accept(dumpId);
         if (generated) {
             api.dumpId = dumpId;
