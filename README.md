@@ -365,7 +365,9 @@ Submit `ApiPersistState.builder().dumpId(snapshotId).build()` with a unique, non
 
 The journal writes batches to disk. A command result can arrive while the command is still in the journal buffer,
 so an abrupt stop can lose buffered commands, including commands that returned `SUCCESS`. A normal
-`ExchangeCore.shutdown()` flushes the pending journal buffer.
+`ExchangeCore.shutdown()` flushes the pending journal buffer. If the file channel accepts only part of a batch,
+the journal writes the remaining bytes before starting another file. A write that returns zero or throws an
+I/O error stops journaling. Recover from disk before resuming trading.
 
 To recover, use the same exchange ID and storage directory. Set `initStateCfg` to
 `InitialStateConfiguration.lastKnownStateFromJournal(exchangeId, snapshotId, baseSeq)` to restore that snapshot and replay its journal.
