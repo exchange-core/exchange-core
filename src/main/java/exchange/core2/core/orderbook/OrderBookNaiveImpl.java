@@ -521,6 +521,12 @@ public final class OrderBookNaiveImpl implements IOrderBook {
     }
 
     @Override
+    public void copyBestPrices(final OrderCommand cmd) {
+        cmd.setRiskPrices(askBuckets.isEmpty() ? Long.MAX_VALUE : askBuckets.firstKey(),
+                bidBuckets.isEmpty() ? 0 : bidBuckets.firstKey());
+    }
+
+    @Override
     public void fillAsks(final int size, L2MarketData data) {
         if (size == 0) {
             data.askSize = 0;

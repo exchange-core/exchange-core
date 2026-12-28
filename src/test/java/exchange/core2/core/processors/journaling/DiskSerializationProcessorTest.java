@@ -304,6 +304,7 @@ class DiskSerializationProcessorTest {
         writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
 
         final OrderCommand first = OrderCommand.newOrder(OrderType.GTC, TestConstants.orderIdOf(100), TestConstants.uidOf(7), 10, 12, 3, OrderAction.BID);
+        first.serviceFlags = OrderCommand.LEGACY_L2_REPLAY | 1;
         writer.writeToJournal(first, 1, true);
         final OrderCommand suspend = new OrderCommand();
         suspend.command = OrderCommandType.SUSPEND_USER;
@@ -336,6 +337,8 @@ class DiskSerializationProcessorTest {
         final int legacySuspendLength = 45;
         assertEquals(OrderCommandType.SUSPEND_USER.getCode(), data[legacyPlaceOrderLength]);
         assertEquals(5, data[legacyPlaceOrderLength + legacySuspendLength]);
+        final int flagsOffset = Byte.BYTES + 2 * Long.BYTES;
+        assertEquals(1, ByteBuffer.wrap(data).getInt(flagsOffset));
 
         final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
         final var reader = createProcessor(journalDirectory, replay, compressor);
@@ -344,11 +347,13 @@ class DiskSerializationProcessorTest {
         assertEquals(TestConstants.orderIdOf(100), ring.get(1).getOrderId());
         assertEquals(-1L, ring.get(1).orderTakerFee);
         assertEquals(-1L, ring.get(1).orderMakerFee);
+        assertEquals(OrderCommand.LEGACY_L2_REPLAY | 1, ring.get(1).serviceFlags);
         assertEquals(OrderCommandType.SUSPEND_USER, ring.get(2).command);
         assertEquals(TestConstants.uidOf(42), ring.get(2).getUid());
         assertEquals(TestConstants.orderIdOf(101), ring.get(3).getOrderId());
         assertEquals(4L, ring.get(3).orderTakerFee);
         assertEquals(9L, ring.get(3).orderMakerFee);
+        assertEquals(0, ring.get(3).serviceFlags);
         assertEquals(OrderCommandType.BALANCE_ADJUSTMENT, ring.get(4).command);
         assertEquals(OrderCommand.LEGACY_WITHDRAWAL_REPLAY, ring.get(4).serviceFlags);
         assertEquals(OrderCommandType.BALANCE_ADJUSTMENT, ring.get(5).command);

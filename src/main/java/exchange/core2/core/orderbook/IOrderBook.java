@@ -177,6 +177,11 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
         fillBids(size, data);
     }
 
+    /** Built-in books override this to avoid allocating a snapshot for risk release. */
+    default void copyBestPrices(final OrderCommand cmd) {
+        cmd.setRiskPrices(getL2MarketDataSnapshot(1));
+    }
+
     void fillAsks(int size, L2MarketData data);
 
     void fillBids(int size, L2MarketData data);
@@ -215,9 +220,9 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
             int size = (int) cmd.size;
             final L2MarketData snapshot = orderBook.getL2MarketDataSnapshot(size >= 0 ? size : Integer.MAX_VALUE);
             cmd.marketData = snapshot;
-            // Risk release reads the best prices from these fields because the results stage may drop the snapshot first.
-            cmd.price = snapshot.askSize != 0 ? snapshot.askPrices[0] : Long.MAX_VALUE;
-            cmd.reserveBidPrice = snapshot.bidSize != 0 ? snapshot.bidPrices[0] : 0;
+            // Keep the full command response consistent with the requested depth.
+            cmd.price = snapshot.bestAskPrice();
+            cmd.reserveBidPrice = snapshot.bestBidPrice();
             return CommandResultCode.SUCCESS;
 
         } else {

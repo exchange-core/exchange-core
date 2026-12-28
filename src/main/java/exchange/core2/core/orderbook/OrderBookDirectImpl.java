@@ -953,6 +953,12 @@ public final class OrderBookDirectImpl implements IOrderBook {
     }
 
     @Override
+    public void copyBestPrices(final OrderCommand cmd) {
+        cmd.setRiskPrices(bestAskOrder == null ? Long.MAX_VALUE : bestAskOrder.price,
+                bestBidOrder == null ? 0 : bestBidOrder.price);
+    }
+
+    @Override
     public void fillAsks(final int size, L2MarketData data) {
         data.askSize = 0;
         askPriceBuckets.forEach((p, bucket) -> {
