@@ -419,7 +419,7 @@ public final class UserProfile implements WriteBytesMarshallable, StateHash {
                 positionsStateHash(),
                 adjustmentsCounter,
                 accountsStateHash(),
-                userStatus.hashCode());
+                userStatus.getCode());
     }
 
     // same value as IntLongHashMap.hashCode() over all account balances

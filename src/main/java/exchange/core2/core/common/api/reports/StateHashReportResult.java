@@ -32,19 +32,12 @@ public final class StateHashReportResult implements ReportResult {
                     .thenComparing(k -> k.moduleId);
     private final SortedMap<SubmoduleKey, Integer> hashCodes;
 
-    private StateHashReportResult(final BytesIn bytesIn) {
-
-        this.hashCodes = SerializationUtils.readGenericMap(bytesIn, TreeMap::new, SubmoduleKey::new, BytesIn::readInt);
-    }
-
     public static StateHashReportResult merge(final Stream<BytesIn> pieces) {
-
-        return pieces.map(StateHashReportResult::new)
-                .reduce(EMPTY, (r1, r2) -> {
-                    SortedMap<SubmoduleKey, Integer> hashcodes = new TreeMap<>(r1.hashCodes);
-                    hashcodes.putAll(r2.hashCodes);
-                    return new StateHashReportResult(hashcodes);
-                });
+        final var merged = pieces.collect(
+                TreeMap<SubmoduleKey, Integer>::new,
+                (map, bytes) -> SerializationUtils.readGenericMap(bytes, () -> map, SubmoduleKey::new, BytesIn::readInt),
+                TreeMap::putAll);
+        return new StateHashReportResult(merged);
     }
 
     public static SubmoduleKey createKey(int moduleId, SubmoduleType submoduleType) {
@@ -72,7 +65,7 @@ public final class StateHashReportResult implements ReportResult {
     public enum SubmoduleType {
         RISK_SYMBOL_SPEC_PROVIDER(0, ModuleType.RISK_ENGINE),
         RISK_USER_PROFILE_SERVICE(1, ModuleType.RISK_ENGINE),
-        RISK_BINARY_CMD_PROCESSOR(2, ModuleType.MATCHING_ENGINE),
+        RISK_BINARY_CMD_PROCESSOR(2, ModuleType.RISK_ENGINE),
         RISK_LAST_PRICE_CACHE(3, ModuleType.RISK_ENGINE),
         RISK_FEES(4, ModuleType.RISK_ENGINE),
         RISK_ADJUSTMENTS(5, ModuleType.RISK_ENGINE),
@@ -137,8 +130,7 @@ public final class StateHashReportResult implements ReportResult {
             final int prime = 59;
             int result = 1;
             result = result * prime + this.moduleId;
-            var submodule = this.submodule;
-            result = result * prime + (submodule == null ? 43 : submodule.hashCode());
+            result = result * prime + (submodule == null ? 43 : submodule.code);
             return result;
         }
     }

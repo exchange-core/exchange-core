@@ -103,17 +103,17 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     // Measured on a Xeon Gold 6244 with 1 risk and 1 matching engine, saturated. Risk: ME gets work soon after a group
     // boundary; 4 and 1 are slower than 16, 256 is slower too.
     private static final int RISK_RELEASE_EVERY = 16;
-    // Matching: this many with groups of 512 and more. On an EPYC 9R05 with 4 matching engines, groups of 512 or 100 us
-    // and 25-26M/s offered, 25.1M/s go through with 256 and 23.2M/s with 128.
-    private static final int MATCHING_RELEASE_EVERY_MAX = 256;
-    // Shorter groups: a quarter of the group. With groups of 256 it is 64: 7.0 MT/s, 6.5 with 256 and 6.1 with 16,
-    // probably because results and R2 follow ME too closely then and take its cache lines (measured when ME wrote order
-    // results to columns).
-    private static final int MATCHING_SHORT_GROUP = 512;
+    // Matching: a quarter of the group, but not more than this. R2 cannot finish a group, and R1 start the next one,
+    // before the matching engines release its end, so a long interval costs time at every group boundary. Highest
+    // rate with p99 below 1 ms, 3 matching engines, groups of 512 or 5 us: EPYC 9R05 22.0M/s with 256 and 23.8M/s
+    // with 64, Xeon Gold 6244 10.4M/s and 11.5M/s; 32 is not faster on the 6244. With groups of 256 and one matching
+    // engine 16 is slower than 64, 6.1 and 7.0 MT/s, probably because results and R2 follow ME too closely then and
+    // take its cache lines (measured when ME wrote order results to columns).
+    private static final int MATCHING_RELEASE_EVERY_MAX = 64;
 
     /** @return commands a matching engine handles before it lets the next stages have them, see above */
     static int matchingReleaseEvery(final int msgsInGroupLimit) {
-        return msgsInGroupLimit < MATCHING_SHORT_GROUP ? Math.max(1, msgsInGroupLimit / 4) : MATCHING_RELEASE_EVERY_MAX;
+        return Math.max(1, Math.min(MATCHING_RELEASE_EVERY_MAX, msgsInGroupLimit / 4));
     }
 
     private final int logicalRingBufferSize;
@@ -273,14 +273,11 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
         for (int r = 0; r < riskCount; r++) {
             final RiskTwoStepHandler handler = new RiskTwoStepHandler(
                     r,
-                    meRouter,
                     riskEngines.get(r),
                     orderCommands,
                     r1ResultCodes[r],
                     r1BinaryEvents[r],
-                    meResultCodes,
-                    mePrice,
-                    meReserveBidPrice);
+                    meResultCodes);
             final TwoStepFlowProcessor proc = new TwoStepFlowProcessor(
                     handler,
                     readersFence,
@@ -801,39 +798,30 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
     private static final class RiskTwoStepHandler implements TwoStepMessageHandler {
 
         private final int shardId;
-        private final SymbolShardRouter meRouter;
         private final RiskEngine riskEngine;
         private final OrderCommand[] orderCommands;
         private final int orderCommandsMask;
         private final ObjectColumn<CommandResultCode> r1Result;
         private final ObjectColumn<MatcherTradeEvent> r1BinaryEvents;
         private final ObjectColumn<CommandResultCode>[] meResultCodes;
-        private final LongColumn[] mePrice;
-        private final LongColumn[] meReserveBidPrice;
 
         private final OrderCommand r1Cmd = new StageCommand();
         private final OrderCommand r2Cmd = new StageCommand();
         private long currentGroup = 0L;
 
         RiskTwoStepHandler(final int shardId,
-                           final SymbolShardRouter meRouter,
                            final RiskEngine riskEngine,
                            final OrderCommand[] orderCommands,
                            final ObjectColumn<CommandResultCode> r1Result,
                            final ObjectColumn<MatcherTradeEvent> r1BinaryEvents,
-                           final ObjectColumn<CommandResultCode>[] meResultCodes,
-                           final LongColumn[] mePrice,
-                           final LongColumn[] meReserveBidPrice) {
+                           final ObjectColumn<CommandResultCode>[] meResultCodes) {
             this.shardId = shardId;
-            this.meRouter = meRouter;
             this.riskEngine = riskEngine;
             this.orderCommands = orderCommands;
             this.orderCommandsMask = orderCommands.length - 1;
             this.r1Result = r1Result;
             this.r1BinaryEvents = r1BinaryEvents;
             this.meResultCodes = meResultCodes;
-            this.mePrice = mePrice;
-            this.meReserveBidPrice = meReserveBidPrice;
         }
 
         @Override
@@ -950,21 +938,9 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                 case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER -> {
                     // every shard: trades settle makers of all users; E reads the same command concurrently
                     final OrderCommand cmd = orderCommands[(int) frameOrdinal & orderCommandsMask];
-                    if (cmd.matcherEvent != null || cmd.marketData != null) {
+                    if (cmd.matcherEvent != null || cmd.hasRiskPrices()) {
                         riskEngine.handlerRiskRelease(frameOrdinal, cmd);
                     }
-                }
-                case ORDER_BOOK_REQUEST -> {
-                    final int m = meRouter.shardOf(OrderCommandFrame.readSymbol(buffer, index));
-                    final CommandResultCode res = meResultCodes[m].get(frameOrdinal);
-                    if (res != CommandResultCode.SUCCESS) {
-                        return;
-                    }
-                    OrderCommandFrame.decodeInto(buffer, index, timestamp, correlationId, r2Cmd);
-                    r2Cmd.resultCode = res;
-                    r2Cmd.price = mePrice[m].get(frameOrdinal);
-                    r2Cmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
-                    riskEngine.handlerRiskRelease(frameOrdinal, r2Cmd);
                 }
                 case BINARY_DATA_COMMAND -> {
                     if (OrderCommandFrame.readSymbol(buffer, index) == -1) {
@@ -1156,7 +1132,7 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
             final OrderCommand cmd = switch (OrderCommandFrame.readCommandType(buffer, index)) {
                 // R2 shards read the same command concurrently
                 case PLACE_ORDER, CANCEL_ORDER, MOVE_ORDER, REDUCE_ORDER ->
-                        orderCommands[(int) frameOrdinal & orderCommandsMask];
+                        resultsHandler.publicResponse(orderCommands[(int) frameOrdinal & orderCommandsMask]);
                 default -> decodeWithResults(buffer, index, timestamp, correlationId, frameOrdinal);
             };
 
@@ -1180,7 +1156,6 @@ public final class RevelatorExchangePipeline extends ResultsApiRhsPad implements
                     eCmd.resultCode = meResultCodes[m].get(frameOrdinal);
                     eCmd.price = mePrice[m].get(frameOrdinal);
                     eCmd.reserveBidPrice = meReserveBidPrice[m].get(frameOrdinal);
-                    // R2 reads only best prices on ORDER_BOOK_REQUEST, so E can safely clear the snapshot reference.
                     eCmd.marketData = meMarketData[m].getAndClear(frameOrdinal);
                 }
                 case ADD_USER, BALANCE_ADJUSTMENT, SUSPEND_USER, RESUME_USER, REMOVE_USER -> {

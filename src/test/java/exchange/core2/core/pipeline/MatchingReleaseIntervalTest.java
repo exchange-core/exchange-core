@@ -25,14 +25,14 @@ public final class MatchingReleaseIntervalTest {
     public void shouldReleaseAQuarterOfAShortGroup() {
         assertEquals(1, RevelatorExchangePipeline.matchingReleaseEvery(1));
         assertEquals(1, RevelatorExchangePipeline.matchingReleaseEvery(4));
+        assertEquals(32, RevelatorExchangePipeline.matchingReleaseEvery(128));
         assertEquals(64, RevelatorExchangePipeline.matchingReleaseEvery(256));
-        assertEquals(127, RevelatorExchangePipeline.matchingReleaseEvery(511));
     }
 
     @Test
-    public void shouldRelease256CommandsOfALongGroup() {
-        assertEquals(256, RevelatorExchangePipeline.matchingReleaseEvery(512));
-        assertEquals(256, RevelatorExchangePipeline.matchingReleaseEvery(1024));
-        assertEquals(256, RevelatorExchangePipeline.matchingReleaseEvery(4096));
+    public void shouldReleaseAtMost64Commands() {
+        assertEquals(64, RevelatorExchangePipeline.matchingReleaseEvery(511));
+        assertEquals(64, RevelatorExchangePipeline.matchingReleaseEvery(512));
+        assertEquals(64, RevelatorExchangePipeline.matchingReleaseEvery(4096));
     }
 }

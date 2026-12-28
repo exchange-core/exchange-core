@@ -27,6 +27,7 @@ import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.core.orderbook.OrderBookDirectImpl;
 import exchange.core2.core.orderbook.OrderBookEventsHelper;
+import exchange.core2.core.processors.SymbolSpecificationProvider;
 import exchange.core2.tests.util.ExchangeTestContainer;
 import exchange.core2.tests.util.TestConstants;
 import org.junit.jupiter.api.DynamicTest;
@@ -46,6 +47,10 @@ import static exchange.core2.core.common.OrderAction.ASK;
 import static exchange.core2.core.common.OrderAction.BID;
 import static exchange.core2.core.common.OrderType.GTC;
 import static exchange.core2.core.common.OrderType.IOC;
+import static exchange.core2.core.common.api.reports.StateHashReportResult.ModuleType.RISK_ENGINE;
+import static exchange.core2.core.common.api.reports.StateHashReportResult.SubmoduleType.RISK_BINARY_CMD_PROCESSOR;
+import static exchange.core2.core.common.api.reports.StateHashReportResult.SubmoduleType.RISK_SYMBOL_SPEC_PROVIDER;
+import static exchange.core2.core.common.api.reports.StateHashReportResult.createKey;
 import static exchange.core2.core.common.cmd.CommandResultCode.SUCCESS;
 import static exchange.core2.core.common.cmd.OrderCommandType.BINARY_DATA_QUERY;
 import static exchange.core2.core.common.cmd.OrderCommandType.ORDER_BOOK_REQUEST;
@@ -65,6 +70,29 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FullAsyncResponseIntegrationTest {
+
+    @Test
+    @Timeout(10)
+    void riskReportTracksSymbolSpecificationsSeparatelyFromBinaryTransfers() throws Exception {
+        try (ExchangeTestContainer container = ExchangeTestContainer.create(PerformanceConfiguration.DEFAULT)) {
+            final ExchangeApi api = container.getApi();
+            final var before = api.processReport(new StateHashReportQuery(), 1).get(3, SECONDS).getHashCodes();
+            container.addSymbol(SYMBOLSPEC_ETH_XBT);
+            final var after = api.processReport(new StateHashReportQuery(), 2).get(3, SECONDS).getHashCodes();
+
+            final var symbols = new SymbolSpecificationProvider();
+            final var specs = createKey(0, RISK_SYMBOL_SPEC_PROVIDER);
+            assertEquals(symbols.stateHash(), before.get(specs));
+            symbols.addSymbol(SYMBOLSPEC_ETH_XBT);
+            assertEquals(symbols.stateHash(), after.get(specs));
+            final var transfers = createKey(0, RISK_BINARY_CMD_PROCESSOR);
+            assertTrue(before.containsKey(transfers));
+            assertEquals(before.get(transfers), after.get(transfers));
+            assertEquals(RISK_ENGINE, RISK_BINARY_CMD_PROCESSOR.moduleType);
+            assertEquals(0, RISK_SYMBOL_SPEC_PROVIDER.code);
+            assertEquals(2, RISK_BINARY_CMD_PROCESSOR.code);
+        }
+    }
 
     @Test
     @Timeout(10)

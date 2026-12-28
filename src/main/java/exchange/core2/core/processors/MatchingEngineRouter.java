@@ -310,23 +310,30 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
         final IOrderBook orderBook = orderBooks.get(cmd.symbol);
         if (orderBook == null) {
             cmd.resultCode = CommandResultCode.MATCHING_INVALID_ORDER_BOOK_ID;
-        } else {
-            cmd.resultCode = IOrderBook.processCommand(orderBook, cmd);
+            return;
+        }
+        cmd.resultCode = IOrderBook.processCommand(orderBook, cmd);
 
-            // posting market data for risk processor makes sense only if command execution is successful, otherwise it will be ignored (possible garbage from previous cycle)
-            // TODO don't need for EXCHANGE mode order books?
-            // TODO doing this for many order books simultaneously can introduce hiccups
-            if ((cfgSendL2ForEveryCmd || (cmd.serviceFlags & 1) != 0)
-                    && cmd.command != OrderCommandType.ORDER_BOOK_REQUEST
-                    && cmd.resultCode == CommandResultCode.SUCCESS) {
+        final boolean order = cmd.command != OrderCommandType.ORDER_BOOK_REQUEST;
+        final boolean success = cmd.resultCode == CommandResultCode.SUCCESS;
+        if (order && success && (cfgSendL2ForEveryCmd || (cmd.serviceFlags & 1) != 0)) {
+            cmd.marketData = orderBook.getL2MarketDataSnapshot(cfgL2RefreshDepth);
+        }
 
-                cmd.marketData = orderBook.getL2MarketDataSnapshot(cfgL2RefreshDepth);
+        // Queries are not journaled. A move that discovers an expired order removes it.
+        if (order && cfgMarginTradingEnabled && (success || cmd.resultCode == CommandResultCode.MATCHING_ORDER_EXPIRED)) {
+            if (orderBook.getSymbolSpec().type != SymbolType.CURRENCY_EXCHANGE_PAIR
+                    && (cmd.serviceFlags & OrderCommand.LEGACY_L2_REPLAY) == 0) {
+                orderBook.copyBestPrices(cmd);
+            } else if (cmd.marketData != null) {
+                // Preserve sampled cache entries for spot symbols and pre-upgrade journals.
+                cmd.setRiskPrices(cmd.marketData);
             }
+        }
 
-            if (cmd.marketData != null) {
-                cmd.marketData.timestamp = cmd.timestamp;
-                cmd.marketData.referenceSeq = seq;
-            }
+        if (cmd.marketData != null) {
+            cmd.marketData.timestamp = cmd.timestamp;
+            cmd.marketData.referenceSeq = seq;
         }
     }
 

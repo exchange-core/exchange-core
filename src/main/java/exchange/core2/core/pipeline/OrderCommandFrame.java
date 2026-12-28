@@ -178,9 +178,7 @@ public final class OrderCommandFrame {
         dst.orderTakerFee = src[offset + OFFSET_ORDER_TAKER_FEE];
         dst.orderMakerFee = src[offset + OFFSET_ORDER_MAKER_FEE];
         dst.timestamp = 0L;
-        dst.resultCode = CommandResultCode.NEW;
-        dst.matcherEvent = null;
-        dst.marketData = null;
+        dst.resetResponse();
     }
 
     /**
@@ -279,8 +277,6 @@ public final class OrderCommandFrame {
         dst.orderMakerFee = buffer.get(index + OFFSET_ORDER_MAKER_FEE);
         dst.timestamp = timestamp;
 
-        dst.resultCode = CommandResultCode.NEW;
-        dst.matcherEvent = null;
-        dst.marketData = null;
+        dst.resetResponse();
     }
 }

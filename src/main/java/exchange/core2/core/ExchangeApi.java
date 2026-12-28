@@ -239,9 +239,12 @@ public final class ExchangeApi {
         submitCommandAsync(cmd.getLast()).join();
     }
 
+    /**
+     * Publishes commands on the calling thread in encounter order, even for parallel streams,
+     * then waits for the trailing NOP.
+     */
     public void submitCommandsSync(Stream<? extends ApiCommand> stream) {
-
-        stream.forEach(this::submitCommand);
+        stream.sequential().forEachOrdered(this::submitCommand);
         submitCommandAsync(ApiNop.builder().build()).join();
     }
 

@@ -71,28 +71,41 @@ public final class L2MarketData {
         this.bidOrders = new long[bidSize];
     }
 
+    private static long[] copyLevels(final long[] levels, final int size) {
+        // An empty side can have no backing arrays.
+        return size == 0 ? new long[0] : Arrays.copyOf(levels, size);
+    }
+
+    public long bestAskPrice() {
+        return askSize == 0 ? Long.MAX_VALUE : askPrices[0];
+    }
+
+    public long bestBidPrice() {
+        return bidSize == 0 ? 0 : bidPrices[0];
+    }
+
     public long[] getAskPricesCopy() {
-        return Arrays.copyOf(askPrices, askSize);
+        return copyLevels(askPrices, askSize);
     }
 
     public long[] getAskVolumesCopy() {
-        return Arrays.copyOf(askVolumes, askSize);
+        return copyLevels(askVolumes, askSize);
     }
 
     public long[] getAskOrdersCopy() {
-        return Arrays.copyOf(askOrders, askSize);
+        return copyLevels(askOrders, askSize);
     }
 
     public long[] getBidPricesCopy() {
-        return Arrays.copyOf(bidPrices, bidSize);
+        return copyLevels(bidPrices, bidSize);
     }
 
     public long[] getBidVolumesCopy() {
-        return Arrays.copyOf(bidVolumes, bidSize);
+        return copyLevels(bidVolumes, bidSize);
     }
 
     public long[] getBidOrdersCopy() {
-        return Arrays.copyOf(bidOrders, bidSize);
+        return copyLevels(bidOrders, bidSize);
     }
 
     public long totalOrderBookVolumeAsk() {

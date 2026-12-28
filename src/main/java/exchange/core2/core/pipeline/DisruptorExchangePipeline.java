@@ -153,7 +153,8 @@ public final class DisruptorExchangePipeline implements IExchangePipeline {
 
         final ResultsHandler resultsHandler = new ResultsHandler(resultsConsumer);
 
-        mainHandlerGroup.handleEventsWith((cmd, seq, eob) -> {
+        mainHandlerGroup.handleEventsWith((source, seq, eob) -> {
+            final OrderCommand cmd = resultsHandler.publicResponse(source);
             resultsHandler.onEvent(cmd, seq, eob);
             final ExchangeApi currentApi = this.api;
             if (currentApi != null) {

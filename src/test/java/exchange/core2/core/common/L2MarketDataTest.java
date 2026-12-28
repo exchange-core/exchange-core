@@ -15,9 +15,12 @@
  */
 package exchange.core2.core.common;
 
+import exchange.core2.core.common.cmd.OrderCommand;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 
 class L2MarketDataTest {
 
@@ -45,5 +48,40 @@ class L2MarketDataTest {
 
         assertEquals(withBuffers, withoutBuffers);
         assertEquals(withBuffers.hashCode(), withoutBuffers.hashCode());
+    }
+
+    @Test
+    void copiesAnEmptySnapshotWithoutBackingArrays() {
+        final var snapshot = new L2MarketData(null, null, null, null, null, null);
+        final var copy = snapshot.copy();
+        assertEquals(snapshot, copy);
+        assertEquals(0, copy.askPrices.length);
+        assertEquals(0, copy.askOrders.length);
+        assertEquals(0, copy.askVolumes.length);
+        assertEquals(0, copy.bidPrices.length);
+        assertEquals(0, copy.bidOrders.length);
+        assertEquals(0, copy.bidVolumes.length);
+    }
+
+    @Test
+    void copyingACommandKeepsThePopulatedSideAndSnapshotMetadata() {
+        final var cmd = new OrderCommand();
+        final var snapshot = new L2MarketData(null, null, null,
+                new long[]{100, 90}, new long[]{20, 99}, new long[]{2, 9});
+        snapshot.bidSize = 1;
+        snapshot.timestamp = 42L;
+        snapshot.referenceSeq = 17L;
+        cmd.marketData = snapshot;
+
+        final var copy = cmd.copy().marketData;
+        assertEquals(snapshot, copy);
+        assertEquals(42L, copy.timestamp);
+        assertEquals(17L, copy.referenceSeq);
+        assertArrayEquals(new long[]{100}, copy.bidPrices);
+        assertArrayEquals(new long[]{20}, copy.bidVolumes);
+        assertArrayEquals(new long[]{2}, copy.bidOrders);
+        assertNotSame(snapshot.bidPrices, copy.bidPrices);
+        assertNotSame(snapshot.bidVolumes, copy.bidVolumes);
+        assertNotSame(snapshot.bidOrders, copy.bidOrders);
     }
 }

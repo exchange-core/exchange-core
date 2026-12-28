@@ -16,6 +16,7 @@
 package exchange.core2.core.common.cmd;
 
 import exchange.core2.core.common.*;
+import exchange.core2.core.processors.RiskEngine;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +26,7 @@ import java.util.function.Consumer;
 public class OrderCommand implements IOrder {
 
     public static final int LEGACY_WITHDRAWAL_REPLAY = 1 << 1;
+    public static final int LEGACY_L2_REPLAY = 1 << 2;
 
     public OrderCommandType command;
 
@@ -75,6 +77,32 @@ public class OrderCommand implements IOrder {
     // trade events chain
     public MatcherTradeEvent matcherEvent;
 
+    // Only shared between matching and risk release, never copied into a public response.
+    private boolean hasRiskPrices;
+    private long riskAskPrice;
+    private long riskBidPrice;
+
+    public void setRiskPrices(final long ask, final long bid) {
+        riskAskPrice = ask;
+        riskBidPrice = bid;
+        hasRiskPrices = true;
+    }
+
+    public void setRiskPrices(final L2MarketData snapshot) {
+        setRiskPrices(snapshot.bestAskPrice(), snapshot.bestBidPrice());
+    }
+
+    public boolean hasRiskPrices() {
+        return hasRiskPrices;
+    }
+
+    public void copyRiskPricesTo(final RiskEngine.LastPriceCacheRecord record) {
+        if (hasRiskPrices) {
+            record.askPrice = riskAskPrice;
+            record.bidPrice = riskBidPrice;
+        }
+    }
+
     // optional market data
     public L2MarketData marketData;
 
@@ -102,9 +130,18 @@ public class OrderCommand implements IOrder {
         userCookie = 0;
         eventsGroup = 0L;
         serviceFlags = 0;
+        resetResponse();
+    }
+
+    public void resetResponse() {
         resultCode = CommandResultCode.NEW;
+        clearEvents();
+    }
+
+    public void clearEvents() {
         matcherEvent = null;
         marketData = null;
+        hasRiskPrices = false;
     }
 
     public static OrderCommand newOrder(OrderType orderType, UUID orderId, UUID uid, long price, long reserveBidPrice, long size, OrderAction action) {

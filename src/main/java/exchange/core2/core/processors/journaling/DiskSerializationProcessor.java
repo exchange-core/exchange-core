@@ -60,6 +60,9 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     // Untagged withdrawals were admitted under the legacy balance-only rule.
     private static final byte WITHDRAWAL_WITH_MARGIN_CHECK = 15;
 
+    // Keep older blocks readable when replaying with a smaller journal buffer.
+    private static final int LEGACY_BLOCK_LIMIT = 1_000_000;
+
     private final int journalBufferFlushTrigger;
     private final long journalFileMaxSize;
     private final int journalBatchCompressThreshold;
@@ -88,6 +91,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private RandomAccessFile raf;
     private FileChannel channel;
+    private IOException journalWriteFailure;
 
     private int filesCounter = 0;
 
@@ -264,6 +268,14 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     }
 
 
+    // On disk the bit marks per-order pricing. In memory only legacy replay needs a flag.
+    private static int translateOrderFlags(final OrderCommandType type, final int flags) {
+        return switch (type) {
+            case PLACE_ORDER, MOVE_ORDER, CANCEL_ORDER, REDUCE_ORDER -> flags ^ OrderCommand.LEGACY_L2_REPLAY;
+            default -> flags;
+        };
+    }
+
     // single threaded
     @Override
     public void writeToJournal(OrderCommand cmd, long dSeq, boolean eob) throws IOException {
@@ -291,6 +303,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             return;
         }
 
+        checkJournalWriteFailure();
         if (!cmdType.isMutate()) {
             if (eob) {
                 flushJournal();
@@ -316,7 +329,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         buffer.put(opcode);
         buffer.putLong(journalSeq); // 8 bytes - can be compressed as delta
         buffer.putLong(cmd.timestamp); // 8 bytes - can be compressed as delta
-        buffer.putInt(cmd.serviceFlags & ~OrderCommand.LEGACY_WITHDRAWAL_REPLAY);
+        buffer.putInt(translateOrderFlags(cmdType, cmd.serviceFlags & ~OrderCommand.LEGACY_WITHDRAWAL_REPLAY));
         buffer.putLong(cmd.eventsGroup); // 8 bytes - can be compressed as delta
 
         if (debug)
@@ -445,7 +458,14 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     }
 
+    private void checkJournalWriteFailure() throws IOException {
+        if (journalWriteFailure != null) {
+            throw new IOException("Previous journal write failed", journalWriteFailure);
+        }
+    }
+
     public void flushJournal() throws IOException {
+        checkJournalWriteFailure();
         if (channel != null && journalWriteBuffer.position() > 0) {
             flushBufferSync(false, lastJournalTimestamp);
         }
@@ -454,10 +474,12 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     public void closeJournal() throws IOException {
         if (channel != null) {
             try {
-                if (journalWriteBuffer.position() > 0) {
-                    flushBufferSync(false, lastJournalTimestamp);
+                // After a partial write the buffer position counts bytes already on disk.
+                // Leave the incomplete tail for recovery instead of writing that prefix again.
+                if (journalWriteFailure == null) {
+                    flushJournal();
+                    log.debug("Shutdown signal received, flushed to disk");
                 }
-                log.debug("Shutdown signal received, flushed to disk");
             } finally {
                 raf.close();
                 raf = null;
@@ -645,11 +667,11 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
 //                log.debug("{}->{}", size, origSize);
 
-                if (size < 0 || size > 1000000) {
+                if (size < 0 || size > Math.max(LEGACY_BLOCK_LIMIT, lz4WriteBuffer.capacity())) {
                     throw new IllegalStateException("Bad compressed block size = " + size + "(data corrupted)");
                 }
 
-                if (origSize < 0 || origSize > 1000000) {
+                if (origSize < 0 || origSize > Math.max(LEGACY_BLOCK_LIMIT, journalWriteBuffer.capacity())) {
                     throw new IllegalStateException("Bad original block size = " + origSize + "(data corrupted)");
                 }
 
@@ -680,7 +702,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                 final long seq = jr.readLong();
 
                 final long timestampNs = jr.readLong();
-                final int serviceFlags = jr.readInt();
+                final int journalFlags = jr.readInt();
                 final long eventsGroup = jr.readLong();
                 final boolean hasOrderFees = cmd == PLACE_ORDER_WITH_FEES;
                 final OrderCommandType cmdType = switch (cmd) {
@@ -689,14 +711,13 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     default -> OrderCommandType.fromCode(cmd);
                 };
 
+                final int serviceFlags = translateOrderFlags(cmdType, journalFlags);
                 if (seq != lastSeq.value + 1) {
                     log.warn("Sequence gap {}->{} ({})", lastSeq, seq, seq - lastSeq.value);
 //                    log.debug("timestampNs={} eventsGroup={} serviceFlags={} cmdType={}", timestampNs, eventsGroup, serviceFlags, cmdType);
                 }
 
-                lastSeq.value = seq;
-
-//                log.debug("command seq={} {}", lastSeq, cmdType);
+//                log.debug("command seq={} {}", seq, cmdType);
 
                 if (debug) log.debug("eventsGroup={} serviceFlags={} cmdType={}", eventsGroup, serviceFlags, cmdType);
 
@@ -710,7 +731,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long price = jr.readLong(); // 8 bytes - can be compressed as delta
 
                     if (debug)
-                        log.debug("move order seq={} t={} orderId={} symbol={} uid={} price={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price);
+                        log.debug("move order seq={} t={} orderId={} symbol={} uid={} price={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price);
 
                     api.moveOrder(serviceFlags, eventsGroup, timestampNs, price, orderIdHi, orderIdLo, symbol, uidHi, uidLo);
 
@@ -723,7 +744,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long orderIdLo = jr.readLong();
 
                     if (debug)
-                        log.debug("cancel order seq={} t={} orderId={} symbol={} uid={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo));
+                        log.debug("cancel order seq={} t={} orderId={} symbol={} uid={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo));
 
                     api.cancelOrder(serviceFlags, eventsGroup, timestampNs, orderIdHi, orderIdLo, symbol, uidHi, uidLo);
 
@@ -737,7 +758,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long reduceSize = jr.readLong(); // 8 bytes - can be compressed as low value
 
                     if (debug)
-                        log.debug("reduce order seq={} t={} orderId={} symbol={} uid={} reduceSize={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), reduceSize);
+                        log.debug("reduce order seq={} t={} orderId={} symbol={} uid={} reduceSize={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), reduceSize);
 
                     api.reduceOrder(serviceFlags, eventsGroup, timestampNs, reduceSize, orderIdHi, orderIdLo, symbol, uidHi, uidLo);
 
@@ -761,7 +782,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long expireAt = (actionAndType & PLACE_ORDER_EXPIRE_AT_FLAG) != 0 ? jr.readLong() : 0L;
 
                     if (debug)
-                        log.debug("place order seq={} t={} orderId={} symbol={} uid={} price={} reserveBidPrice={} size={} userCookie={} {}/{} actionAndType={}", lastSeq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price, reservedBidPrice, size, userCookie, orderAction, orderType, actionAndType);
+                        log.debug("place order seq={} t={} orderId={} symbol={} uid={} price={} reserveBidPrice={} size={} userCookie={} {}/{} actionAndType={}", seq, timestampNs, new UUID(orderIdHi, orderIdLo), symbol, new UUID(uidHi, uidLo), price, reservedBidPrice, size, userCookie, orderAction, orderType, actionAndType);
 
                     api.placeNewOrder(serviceFlags, eventsGroup, timestampNs, orderIdHi, orderIdLo, userCookie, price,
                             reservedBidPrice, size, orderAction, orderType, symbol, uidHi, uidLo, orderTakerFee, orderMakerFee,
@@ -777,7 +798,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final BalanceAdjustmentType adjustmentType = BalanceAdjustmentType.of(jr.readByte()); // 1 byte (adjustment or suspend)
 
                     if (debug)
-                        log.debug("balanceAdjustment seq={}  {} uid:{} curre:{}", lastSeq, timestampNs, new UUID(uidHi, uidLo), currency);
+                        log.debug("balanceAdjustment seq={}  {} uid:{} curre:{}", seq, timestampNs, new UUID(uidHi, uidLo), currency);
 
                     final int replayFlags = amount < 0 && cmd != WITHDRAWAL_WITH_MARGIN_CHECK
                             ? serviceFlags | OrderCommand.LEGACY_WITHDRAWAL_REPLAY : serviceFlags;
@@ -788,7 +809,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("add user  seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("add user  seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.createUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -797,7 +818,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("suspend user seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("suspend user seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.suspendUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -806,7 +827,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("resume user seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("resume user seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.resumeUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -815,7 +836,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long uidHi = jr.readLong(); // 16 bytes user UUID
                     final long uidLo = jr.readLong();
 
-                    if (debug) log.debug("remove user seq={}  {} uid:{} ", lastSeq, timestampNs, new UUID(uidHi, uidLo));
+                    if (debug) log.debug("remove user seq={}  {} uid:{} ", seq, timestampNs, new UUID(uidHi, uidLo));
 
                     api.removeUser(serviceFlags, eventsGroup, timestampNs, uidHi, uidLo);
 
@@ -830,7 +851,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     final long word5 = jr.readLong(); // 8 bytes word5
 
                     if (debug)
-                        log.debug("binary data seq={} t:{} {}", lastSeq, timestampNs, String.format("f=%d word0=%X word1=%X word2=%X word3=%X word4=%X", lastFlag, word0, word1, word2, word3, word4));
+                        log.debug("binary data seq={} t:{} {}", seq, timestampNs, String.format("f=%d word0=%X word1=%X word2=%X word3=%X word4=%X", lastFlag, word0, word1, word2, word3, word4));
 
                     api.binaryData(serviceFlags, eventsGroup, timestampNs, lastFlag, word0, word1, word2, word3, word4, word5);
 
@@ -844,6 +865,9 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
                     throw new IllegalStateException("unexpected command");
                 }
+
+                // A complete header can still be followed by a truncated payload.
+                lastSeq.value = seq;
             }
         }
 
@@ -896,34 +920,35 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 //            batchSizes = new ArrayList<>();
 //        }
 
+        final ByteBuffer batch;
         if (journalWriteBuffer.position() < journalBatchCompressThreshold) {
             // uncompressed write for single messages or small batches
-            writtenBytes += journalWriteBuffer.position();
-            journalWriteBuffer.flip();
-//            long t = System.nanoTime();
-            channel.write(journalWriteBuffer);
-//            hdrRecorderRaw.recordValue(System.nanoTime() - t);
-            journalWriteBuffer.clear();
-
+            batch = journalWriteBuffer;
         } else {
             // compressed write for bigger batches
-//            long t = System.nanoTime();
-            int originalLength = journalWriteBuffer.position(); // commands code
+            final int originalLength = journalWriteBuffer.position();
             journalWriteBuffer.flip();
-            lz4WriteBuffer.put(OrderCommandType.RESERVED_COMPRESSED.getCode()); // compressed block
-            lz4WriteBuffer.putInt(0); // reserve space
-            lz4WriteBuffer.putInt(0); // reserve space
-            lz4CompressorJournal.compress(journalWriteBuffer, lz4WriteBuffer);
-            journalWriteBuffer.clear();
-            writtenBytes += lz4WriteBuffer.position();
-            int remainingCompressedLength = lz4WriteBuffer.position() - 9; // 1 + 4 + 4
-            lz4WriteBuffer.putInt(1, remainingCompressedLength); // 1 byte offset
-            lz4WriteBuffer.putInt(5, originalLength); // 1 + 4 bytes offset
-            lz4WriteBuffer.flip();
-//            hdrRecorderLz4.recordValue(System.nanoTime() - t);
-            channel.write(lz4WriteBuffer);
-            lz4WriteBuffer.clear();
+            batch = lz4WriteBuffer.clear();
+            batch.put(OrderCommandType.RESERVED_COMPRESSED.getCode());
+            batch.putInt(0); // reserve space for the compressed length
+            batch.putInt(originalLength);
+            lz4CompressorJournal.compress(journalWriteBuffer, batch);
+            batch.putInt(1, batch.position() - 9); // exclude the opcode and both lengths
         }
+
+        batch.flip();
+        try {
+            while (batch.hasRemaining()) {
+                if (channel.write(batch) == 0) {
+                    throw new IOException("Journal write made no progress with " + batch.remaining() + " bytes remaining");
+                }
+            }
+        } catch (IOException ex) {
+            journalWriteFailure = ex;
+            throw ex;
+        }
+        writtenBytes += batch.position();
+        journalWriteBuffer.clear();
 
         if (forceStartNextFile || writtenBytes >= journalFileMaxSize) {
 

@@ -25,7 +25,21 @@ public final class ResultsHandler implements EventHandler<OrderCommand> {
 
     private final ObjLongConsumer<OrderCommand> resultsConsumer;
 
+    private final OrderCommand response = new OrderCommand();
     private boolean processingEnabled = true;
+
+    // R2 still reads the command. Only the results thread uses this shallow copy during callbacks.
+    public OrderCommand publicResponse(final OrderCommand cmd) {
+        if (!cmd.hasRiskPrices()) {
+            return cmd;
+        }
+        response.clearEvents();
+        cmd.writeTo(response);
+        response.resultCode = cmd.resultCode;
+        response.matcherEvent = cmd.matcherEvent;
+        response.marketData = cmd.marketData;
+        return response;
+    }
 
     @Override
     public void onEvent(OrderCommand cmd, long sequence, boolean endOfBatch) {
