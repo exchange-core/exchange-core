@@ -40,8 +40,11 @@ public final class InitialStateConfiguration {
     private final long snapshotBaseSeq;
 
     /*
-     * When loading from journal, it will stop replaying commands as soon as this timestamp reached.
+     * When loading from journal, commands with an exchange time up to and including this timestamp are replayed,
+     * and replay stops at the first later command. A binary message split into several commands takes effect
+     * only if its last command is within the limit.
      * Set to 0 to ignore the journal, or Long.MAX_VALUE to read full available journal (or until reading error).
+     * Any other value requires journaling to be disabled in SerializationConfiguration, otherwise startup fails.
      */
     private final long journalTimestampNs;
 

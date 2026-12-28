@@ -26,6 +26,7 @@ import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.InitialStateConfiguration;
+import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.orderbook.OrderBookDirectImpl.DirectOrder;
 import net.jpountz.lz4.LZ4Compressor;
 import net.openhft.chronicle.bytes.Bytes;
@@ -42,6 +43,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -322,6 +324,97 @@ class DiskSerializationProcessorTest {
         assertTrue(ex.getMessage().contains("compressed block"), ex.getMessage());
     }
 
+    @Test
+    void replayStopsAfterTheJournalTimestampLimit(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        writeTimedUsers(journalDirectory, compressor, 100, 200, 200, 300);
+
+        // limit -> number of replayed commands, the limit itself is included
+        final long[][] cases = {{99, 0}, {100, 1}, {150, 1}, {200, 3}, {299, 3}, {300, 4}, {Long.MAX_VALUE, 4}};
+        for (final long[] testCase : cases) {
+            final var replay = replayUpTo(testCase[0]);
+            final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+            final long lastSeq = createProcessor(journalDirectory, replay, compressor)
+                    .replayJournalFull(replay, new ExchangeApi(ring, compressor));
+            assertEquals(testCase[1], lastSeq, "limit " + testCase[0]);
+            // slot 0 takes the grouping control command
+            assertEquals(testCase[1], ring.getCursor(), "limit " + testCase[0]);
+        }
+    }
+
+    @Test
+    void timestampLimitAppliesInsideCompressedBlockAndStopsLaterPartitions(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeTimedUsers(journalDirectory, compressor, 100, 200, 300);
+        final byte[] records = Files.readAllBytes(file);
+        Files.write(file, compressedBlock(compressor, records));
+        // the next partition must not be reached
+        Files.write(journalDirectory.resolve("test_journal_0_0002.ecj"), records);
+
+        final var replay = replayUpTo(200);
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+        assertEquals(2L, createProcessor(journalDirectory, replay, compressor)
+                .replayJournalFull(replay, new ExchangeApi(ring, compressor)));
+        assertEquals(2L, ring.getCursor());
+    }
+
+    @Test
+    void startupWithTimestampLimitRejectsJournaling(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeTimedUsers(journalDirectory, compressor, 100, 200);
+        // an incomplete last record, which a full recovery would remove
+        truncate(file, ADD_USER_RECORD_LENGTH + 20);
+
+        final var replay = replayUpTo(150);
+        final var processor = createProcessor(journalDirectory, replay, compressor, SerializationConfiguration.DISK_JOURNALING);
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+        final var api = new ExchangeApi(ring, compressor);
+
+        assertThrows(IllegalStateException.class, () -> processor.replayJournalFullAndThenEnableJouraling(replay, api));
+        assertEquals(-1L, ring.getCursor());
+        assertEquals(ADD_USER_RECORD_LENGTH + 20, Files.size(file));
+    }
+
+    @Test
+    void startupWithTimestampLimitKeepsLaterRecordsWhenJournalingIsDisabled(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeTimedUsers(journalDirectory, compressor, 100, 200);
+        // an incomplete last record stays as well: only a recovery that goes on journaling removes it
+        truncate(file, ADD_USER_RECORD_LENGTH + 20);
+        final byte[] before = Files.readAllBytes(file);
+
+        for (final long limit : new long[]{150, 1000}) {
+            final var replay = replayUpTo(limit);
+            final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+            createProcessor(journalDirectory, replay, compressor)
+                    .replayJournalFullAndThenEnableJouraling(replay, new ExchangeApi(ring, compressor));
+
+            assertEquals(TestConstants.uidOf(1), ring.get(1).getUid());
+            // grouping off, the first user, grouping on
+            assertEquals(2L, ring.getCursor());
+            assertArrayEquals(before, Files.readAllBytes(file));
+        }
+    }
+
+    private static InitialStateConfiguration replayUpTo(long timestampNs) {
+        return InitialStateConfiguration.builder()
+                .exchangeId("test")
+                .journalTimestampNs(timestampNs)
+                .build();
+    }
+
+    private static Path writeTimedUsers(Path journalDirectory, LZ4Compressor compressor, long... timestamps) throws IOException {
+        final var writer = createProcessor(journalDirectory, InitialStateConfiguration.cleanStartJournaling("test"), compressor);
+        writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
+        for (int i = 0; i < timestamps.length; i++) {
+            final OrderCommand cmd = addUser(i + 1);
+            cmd.timestamp = timestamps[i];
+            writer.writeToJournal(cmd, i + 1, true);
+        }
+        writer.closeJournal();
+        return journalDirectory.resolve("test_journal_0_0001.ecj");
+    }
+
     private static Path writeThreeUsers(Path journalDirectory, LZ4Compressor compressor) throws IOException {
         final var writer = createProcessor(journalDirectory, InitialStateConfiguration.cleanStartJournaling("test"), compressor);
         writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
@@ -382,14 +475,29 @@ class DiskSerializationProcessorTest {
                 ExchangeConfiguration.defaultBuilder()
                         .initStateCfg(initial)
                         .build(),
-                DiskSerializationProcessorConfiguration.builder()
+                diskConfig(journalDirectory, compressor, bufferSize, compressThreshold));
+    }
+
+    private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
+                                                              LZ4Compressor compressor, SerializationConfiguration serialization) {
+        return new DiskSerializationProcessor(
+                ExchangeConfiguration.defaultBuilder()
+                        .initStateCfg(initial)
+                        .serializationCfg(serialization)
+                        .build(),
+                diskConfig(journalDirectory, compressor, 64 * 1024, 2048));
+    }
+
+    private static DiskSerializationProcessorConfiguration diskConfig(Path journalDirectory, LZ4Compressor compressor,
+                                                                      int bufferSize, int compressThreshold) {
+        return DiskSerializationProcessorConfiguration.builder()
                         .storageFolder(journalDirectory.toString())
                         .journalFileMaxSize(2 * 1024 * 1024)
                         .journalBufferSize(bufferSize)
                         .journalBatchCompressThreshold(compressThreshold)
                         .snapshotLz4CompressorFactory(() -> compressor)
                         .journalLz4CompressorFactory(() -> compressor)
-                        .build());
+                        .build();
     }
 
     @Test

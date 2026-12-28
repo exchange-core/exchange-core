@@ -72,6 +72,8 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private final long baseSeq;
 
+    private final boolean journalingEnabled;
+
     private final ByteBuffer journalWriteBuffer;
     private final ByteBuffer lz4WriteBuffer;
 
@@ -125,6 +127,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         this.folder = Paths.get(diskConfig.getStorageFolder());
         this.baseSnapshotId = initStateCfg.getSnapshotId();
         this.baseSeq = initStateCfg.getSnapshotBaseSeq();
+        this.journalingEnabled = exchangeConfig.getSerializationCfg().isEnableJournaling();
 
         final PerformanceConfiguration perfCfg = exchangeConfig.getPerformanceCfg();
 
@@ -553,7 +556,10 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                  final RecordCountingInputStream counter = new RecordCountingInputStream(new BufferedInputStream(stream));
                  final DataInputStream dis = new DataInputStream(counter)) {
                 try {
-                    readCommands(dis, api, lastSeq, counter);
+                    if (readCommands(dis, api, lastSeq, counter, initialCfg.getJournalTimestampNs())) {
+                        log.debug("Replay stopped at the journal timestamp limit, lastSeq={}", lastSeq);
+                        return new ReplayResult(lastSeq.value, partitionCounter, null, -1L);
+                    }
                 } catch (EOFException ex) {
                     // only a record of the file itself gets here, readCommands reports a cut compressed block as corrupted
                     incompleteRecordAt = counter.recordStart;
@@ -630,13 +636,16 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     /**
      * Reads commands until the end of the stream.
      *
-     * @param counter the stream of a journal file, or null for the content of a compressed block
+     * @param counter          the stream of a journal file, or null for the content of a compressed block
+     * @param timestampLimitNs commands with a later timestamp are not replayed
+     * @return true if reading stopped at a command later than timestampLimitNs
      * @throws EOFException only when a record of the journal file is cut off at its end
      */
-    private void readCommands(final DataInputStream jr,
-                              final ExchangeApi api,
-                              final MutableLong lastSeq,
-                              final RecordCountingInputStream counter) throws IOException {
+    private boolean readCommands(final DataInputStream jr,
+                                 final ExchangeApi api,
+                                 final MutableLong lastSeq,
+                                 final RecordCountingInputStream counter,
+                                 final long timestampLimitNs) throws IOException {
 
         final boolean insideCompressedBlock = counter == null;
 
@@ -650,7 +659,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             }
             final int firstByte = jr.read();
             if (firstByte < 0) {
-                return;
+                return false;
             }
             final byte cmd = (byte) firstByte;
 
@@ -690,7 +699,9 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                 try (final ByteArrayInputStream bis = new ByteArrayInputStream(originalArray);
                      final DataInputStream dis = new DataInputStream(bis)) {
 
-                    readCommands(dis, api, lastSeq, null);
+                    if (readCommands(dis, api, lastSeq, null, timestampLimitNs)) {
+                        return true;
+                    }
                 } catch (EOFException ex) {
                     // the whole block was read, so a command cut inside it is not a crash at the end of the file
                     throw new IllegalStateException("Incomplete command inside a compressed block after seq "
@@ -702,6 +713,10 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                 final long seq = jr.readLong();
 
                 final long timestampNs = jr.readLong();
+                // timestamps never decrease in the journal, so no command after this one is within the limit
+                if (timestampNs > timestampLimitNs) {
+                    return true;
+                }
                 final int journalFlags = jr.readInt();
                 final long eventsGroup = jr.readLong();
                 final boolean hasOrderFees = cmd == PLACE_ORDER_WITH_FEES;
@@ -876,8 +891,14 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     @Override
     public void replayJournalFullAndThenEnableJouraling(InitialStateConfiguration initialStateConfiguration, ExchangeApi exchangeApi) {
+        final long timestampLimitNs = initialStateConfiguration.getJournalTimestampNs();
+        if (journalingEnabled && timestampLimitNs != 0 && timestampLimitNs != Long.MAX_VALUE) {
+            // new commands would follow a state that lacks the later records of the same journal
+            throw new IllegalStateException("Journaling cannot be enabled after a replay up to journalTimestampNs="
+                    + timestampLimitNs + ". Disable journaling, or use 0 or Long.MAX_VALUE");
+        }
         final ReplayResult replay = replayJournal(initialStateConfiguration, exchangeApi);
-        if (replay.incompleteFile() != null) {
+        if (replay.incompleteFile() != null && timestampLimitNs == Long.MAX_VALUE) {
             // Journaling goes on in a new file, which would leave the incomplete record in the middle of the journal.
             truncateIncompleteRecord(replay.incompleteFile(), replay.completeLength());
         }
