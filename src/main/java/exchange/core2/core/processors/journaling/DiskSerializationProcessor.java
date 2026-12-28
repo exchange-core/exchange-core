@@ -44,10 +44,12 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
-import java.util.NavigableMap;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.function.Function;
 
 public final class DiskSerializationProcessor implements ISerializationProcessor {
@@ -71,6 +73,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     private final Path folder;
 
     private final long baseSeq;
+    private final long resolvedSnapshotId;
 
     private final ByteBuffer journalWriteBuffer;
     private final ByteBuffer lz4WriteBuffer;
@@ -112,6 +115,10 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
      */
     private record ReplayResult(long lastSequence, int lastPartition, Path incompleteFile, long completeLength) {}
 
+    private record ResolvedState(long snapshotId, long baseSeq) {}
+
+    private record MainLogRecord(long snapshotId, String type, int instanceId, Long journalSeq) {}
+
 //    private List<Integer> batchSizes = new ArrayList<>(100000);
 //    final SingleWriterRecorder hdrRecorderRaw = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
 //    final SingleWriterRecorder hdrRecorderLz4 = new SingleWriterRecorder(Integer.MAX_VALUE, 2);
@@ -123,10 +130,12 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
         this.exchangeId = initStateCfg.getExchangeId();
         this.folder = Paths.get(diskConfig.getStorageFolder());
-        this.baseSnapshotId = initStateCfg.getSnapshotId();
-        this.baseSeq = initStateCfg.getSnapshotBaseSeq();
 
         final PerformanceConfiguration perfCfg = exchangeConfig.getPerformanceCfg();
+        final ResolvedState initial = resolveInitialState(initStateCfg, perfCfg);
+        this.resolvedSnapshotId = initial.snapshotId();
+        this.baseSeq = initial.baseSeq();
+        this.baseSnapshotId = this.resolvedSnapshotId;
 
         this.lastJournalDescriptor = null; // no journal
         this.lastSnapshotDescriptor = SnapshotDescriptor.createEmpty(perfCfg.getMatchingEnginesNum(), perfCfg.getRiskEnginesNum());
@@ -517,10 +526,12 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     }
 
     private ReplayResult replayJournal(InitialStateConfiguration initialCfg, ExchangeApi api) {
+        final long replayBaseSeq = resolveSnapshotBaseSeq(initialCfg);
+        final long replaySnapshotId = resolveSnapshotId(initialCfg);
         if (initialCfg.getJournalTimestampNs() == 0) {
-            log.debug("No need to replay journal, returning baseSeq={}", baseSeq);
+            log.debug("No need to replay journal, returning baseSeq={}", replayBaseSeq);
 
-            return new ReplayResult(baseSeq, 0, null, -1L);
+            return new ReplayResult(replayBaseSeq, 0, null, -1L);
         }
         log.debug("Replaying journal...");
 
@@ -529,12 +540,12 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         api.groupingControl(0, 0);
 
 
-        final MutableLong lastSeq = new MutableLong(baseSeq);
+        final MutableLong lastSeq = new MutableLong(replayBaseSeq);
 
         int partitionCounter = 1;
         while (true) {
 
-            final Path path = resolveJournalPath(partitionCounter, initialCfg.getSnapshotId());
+            final Path path = resolveJournalPath(partitionCounter, replaySnapshotId);
 
             log.debug("Reading journal file: {}", path.toFile());
             final InputStream stream;
@@ -565,7 +576,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             if (incompleteRecordAt >= 0) {
                 // A write cut by a crash leaves an incomplete record at the end of the last file.
                 // Anywhere else commands after it would be lost, so the recovery must not go on.
-                final Path next = resolveJournalPath(partitionCounter + 1, initialCfg.getSnapshotId());
+                final Path next = resolveJournalPath(partitionCounter + 1, replaySnapshotId);
                 if (Files.exists(next)) {
                     throw new IllegalStateException("Journal file " + path + " has an incomplete record at byte "
                             + incompleteRecordAt + " after seq " + lastSeq.value + ", but the journal continues in " + next);
@@ -855,6 +866,9 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
                     api.binaryData(serviceFlags, eventsGroup, timestampNs, lastFlag, word0, word1, word2, word3, word4, word5);
 
+                } else if (cmdType == OrderCommandType.PERSIST_STATE_MATCHING
+                        || cmdType == OrderCommandType.PERSIST_STATE_RISK) {
+                    // Snapshot control records carry no payload and are not replayed.
                 } else if (cmdType == OrderCommandType.RESET) {
 
                     api.reset(timestampNs);
@@ -899,6 +913,175 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             log.warn("Removed the incomplete record from journal file {}: {} -> {} bytes", file, size, completeLength);
         } catch (IOException ex) {
             throw new UncheckedIOException("Could not remove the incomplete record from journal file " + file, ex);
+        }
+    }
+
+    @Override
+    public long resolveSnapshotId(InitialStateConfiguration initStateCfg) {
+        return initStateCfg.isDiscoverLatestSnapshot() ? resolvedSnapshotId : initStateCfg.getSnapshotId();
+    }
+
+    @Override
+    public long resolveSnapshotBaseSeq(InitialStateConfiguration initStateCfg) {
+        return initStateCfg.isDiscoverLatestSnapshot() ? baseSeq : initStateCfg.getSnapshotBaseSeq();
+    }
+
+    private ResolvedState resolveInitialState(InitialStateConfiguration initStateCfg, PerformanceConfiguration perfCfg) {
+        if (!initStateCfg.isDiscoverLatestSnapshot()) {
+            return new ResolvedState(initStateCfg.getSnapshotId(), initStateCfg.getSnapshotBaseSeq());
+        }
+
+        final int matchingEngines = perfCfg.getMatchingEnginesNum();
+        final int riskEngines = perfCfg.getRiskEnginesNum();
+        final Set<String> expectedParts = new HashSet<>();
+        for (int i = 0; i < matchingEngines; i++) {
+            expectedParts.add("ME" + i);
+        }
+        for (int i = 0; i < riskEngines; i++) {
+            expectedParts.add("RE" + i);
+        }
+
+        final Map<Long, Set<String>> files = scanSnapshotFiles();
+        final List<Long> completeFiles = files.entrySet().stream()
+                .filter(entry -> entry.getValue().containsAll(expectedParts))
+                .map(Map.Entry::getKey)
+                .sorted(Comparator.reverseOrder())
+                .toList();
+        if (completeFiles.isEmpty()) {
+            throw new IllegalStateException("No complete snapshot found for exchange '" + exchangeId
+                    + "' in " + folder + " (matchingEngines=" + matchingEngines + ", riskEngines=" + riskEngines + ")");
+        }
+
+        final Path mainLog = resolveMainLogPath();
+        if (!Files.exists(mainLog)) {
+            throw new IllegalStateException("Cannot determine base sequence for snapshot " + completeFiles.get(0)
+                    + ": main log " + mainLog + " is missing");
+        }
+        final Map<Long, Map<String, MainLogRecord>> records = parseMainLog(mainLog);
+        final List<Long> skipped = new ArrayList<>();
+        for (final long snapshotId : completeFiles) {
+            final Map<String, MainLogRecord> parts = records.get(snapshotId);
+            if (parts == null || !parts.keySet().containsAll(expectedParts)) {
+                skipped.add(snapshotId);
+                continue;
+            }
+            Long base = null;
+            for (int i = 0; i < riskEngines; i++) {
+                final MainLogRecord part = parts.get("RE" + i);
+                if (part.journalSeq() == null) {
+                    throw new IllegalStateException("Cannot determine base sequence for snapshot " + snapshotId
+                            + ": RE instance " + i + " entry in " + mainLog + " has no journalSeq");
+                }
+                if (base == null) {
+                    base = part.journalSeq();
+                } else if (base.longValue() != part.journalSeq().longValue()) {
+                    throw new IllegalStateException("Inconsistent base sequence for snapshot " + snapshotId
+                            + " in " + mainLog + ": RE entries report " + base + " and " + part.journalSeq());
+                }
+            }
+            if (base == null) {
+                throw new IllegalStateException("Cannot determine base sequence for snapshot " + snapshotId
+                        + ": no risk engine entry in " + mainLog);
+            }
+            if (!skipped.isEmpty()) {
+                log.info("Skipped incomplete snapshots {} while selecting snapshot {}", skipped, snapshotId);
+            }
+            return new ResolvedState(snapshotId, base);
+        }
+        throw new IllegalStateException("No complete snapshot found for exchange '" + exchangeId + "' in " + folder
+                + " (skipped incomplete snapshot ids: " + skipped + ")");
+    }
+
+    private Map<Long, Set<String>> scanSnapshotFiles() {
+        final Map<Long, Set<String>> result = new HashMap<>();
+        if (!Files.isDirectory(folder)) {
+            return result;
+        }
+        final Pattern pattern = Pattern.compile(
+                Pattern.quote(exchangeId) + "_snapshot_(\\d+)_(RE|ME)(\\d+)\\.ecs");
+        try (final Stream<Path> files = Files.list(folder)) {
+            files.forEach(path -> {
+                final Matcher matcher = pattern.matcher(path.getFileName().toString());
+                if (matcher.matches()) {
+                    try {
+                        final long snapshotId = Long.parseLong(matcher.group(1));
+                        result.computeIfAbsent(snapshotId, ignored -> new HashSet<>())
+                                .add(matcher.group(2) + matcher.group(3));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            });
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Could not list snapshot directory " + folder, ex);
+        }
+        return result;
+    }
+
+    private Map<Long, Map<String, MainLogRecord>> parseMainLog(Path mainLog) {
+        final Pattern pattern = Pattern.compile(
+                "snapshotId=(-?\\d+)\\s+type=(RE|ME)\\s+instance=(\\d+)(?:\\s+journalSeq=(-?\\d+))?");
+        final Map<Long, Map<String, MainLogRecord>> result = new HashMap<>();
+        final boolean trailingIncomplete = !endsWithNewline(mainLog);
+        try (final BufferedReader reader = Files.newBufferedReader(mainLog, java.nio.charset.StandardCharsets.UTF_8)) {
+            String line;
+            String previous = null;
+            int lineNumber = 0;
+            while ((line = reader.readLine()) != null) {
+                lineNumber++;
+                if (previous != null) {
+                    parseMainLogLine(previous, lineNumber - 1, false, mainLog, pattern, result);
+                }
+                previous = line;
+            }
+            if (previous != null) {
+                parseMainLogLine(previous, lineNumber, trailingIncomplete, mainLog, pattern, result);
+            }
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Could not read main log " + mainLog, ex);
+        }
+        return result;
+    }
+
+    private void parseMainLogLine(String rawLine, int lineNumber, boolean tolerateMalformed, Path mainLog,
+                                  Pattern pattern, Map<Long, Map<String, MainLogRecord>> result) {
+        final String line = rawLine.strip();
+        if (line.isEmpty()) {
+            return;
+        }
+        final Matcher matcher = pattern.matcher(line);
+        if (!matcher.find() || !line.substring(matcher.end()).isBlank()) {
+            if (tolerateMalformed) {
+                log.warn("Ignoring damaged last line of main log {}: {}", mainLog, line);
+                return;
+            }
+            throw new IllegalStateException("Malformed main log entry in " + mainLog + " at line " + lineNumber);
+        }
+        try {
+            final long snapshotId = Long.parseLong(matcher.group(1));
+            final String type = matcher.group(2);
+            final int instanceId = Integer.parseInt(matcher.group(3));
+            final Long journalSeq = matcher.group(4) == null ? null : Long.parseLong(matcher.group(4));
+            result.computeIfAbsent(snapshotId, ignored -> new HashMap<>())
+                    .put(type + instanceId, new MainLogRecord(snapshotId, type, instanceId, journalSeq));
+        } catch (NumberFormatException ex) {
+            if (tolerateMalformed) {
+                log.warn("Ignoring damaged last line of main log {}: {}", mainLog, line);
+                return;
+            }
+            throw new IllegalStateException("Malformed main log entry in " + mainLog + " at line " + lineNumber, ex);
+        }
+    }
+
+    private static boolean endsWithNewline(Path path) {
+        try (final RandomAccessFile raf = new RandomAccessFile(path.toFile(), "r")) {
+            final long length = raf.length();
+            if (length == 0) {
+                return true;
+            }
+            raf.seek(length - 1);
+            return raf.read() == '\n';
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Could not read main log " + path, ex);
         }
     }
 

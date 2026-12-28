@@ -114,6 +114,21 @@ public interface ISerializationProcessor {
      */
     boolean checkSnapshotExists(long snapshotId, SerializedModuleType type, int instanceId);
 
+    /**
+     * Resolve the snapshot id used for loading. Explicit configurations return
+     * the configured id; automatic discovery returns the selected snapshot.
+     */
+    default long resolveSnapshotId(InitialStateConfiguration initStateCfg) {
+        return initStateCfg.getSnapshotId();
+    }
+
+    /**
+     * Resolve the journal base sequence for loading the selected snapshot.
+     */
+    default long resolveSnapshotBaseSeq(InitialStateConfiguration initStateCfg) {
+        return initStateCfg.getSnapshotBaseSeq();
+    }
+
     enum SerializedModuleType {
         RISK_ENGINE("RE"),
         MATCHING_ENGINE_ROUTER("ME");
@@ -132,8 +147,9 @@ public interface ISerializationProcessor {
 
         if (initStateCfg.fromSnapshot()) {
 
+            final long snapshotId = serializationProcessor.resolveSnapshotId(initStateCfg);
             final boolean snapshotExists = serializationProcessor.checkSnapshotExists(
-                    initStateCfg.getSnapshotId(),
+                    snapshotId,
                     module,
                     shardId);
 
@@ -146,7 +162,7 @@ public interface ISerializationProcessor {
 
                 // expected to throw if file not found
                 if (initStateCfg.isThrowIfSnapshotNotFound()) {
-                    throw new IllegalStateException("Snapshot " + initStateCfg.getSnapshotId() + " shardId=" + shardId + " not found for " + module);
+                    throw new IllegalStateException("Snapshot " + snapshotId + " shardId=" + shardId + " not found for " + module);
                 }
             }
         }
