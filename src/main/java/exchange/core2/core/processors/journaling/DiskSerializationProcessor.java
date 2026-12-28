@@ -91,6 +91,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private RandomAccessFile raf;
     private FileChannel channel;
+    private IOException journalWriteFailure;
 
     private int filesCounter = 0;
 
@@ -302,6 +303,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             return;
         }
 
+        checkJournalWriteFailure();
         if (!cmdType.isMutate()) {
             if (eob) {
                 flushJournal();
@@ -456,7 +458,14 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     }
 
+    private void checkJournalWriteFailure() throws IOException {
+        if (journalWriteFailure != null) {
+            throw new IOException("Previous journal write failed", journalWriteFailure);
+        }
+    }
+
     public void flushJournal() throws IOException {
+        checkJournalWriteFailure();
         if (channel != null && journalWriteBuffer.position() > 0) {
             flushBufferSync(false, lastJournalTimestamp);
         }
@@ -465,10 +474,12 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     public void closeJournal() throws IOException {
         if (channel != null) {
             try {
-                if (journalWriteBuffer.position() > 0) {
-                    flushBufferSync(false, lastJournalTimestamp);
+                // After a partial write the buffer position counts bytes already on disk.
+                // Leave the incomplete tail for recovery instead of writing that prefix again.
+                if (journalWriteFailure == null) {
+                    flushJournal();
+                    log.debug("Shutdown signal received, flushed to disk");
                 }
-                log.debug("Shutdown signal received, flushed to disk");
             } finally {
                 raf.close();
                 raf = null;
@@ -909,34 +920,35 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 //            batchSizes = new ArrayList<>();
 //        }
 
+        final ByteBuffer batch;
         if (journalWriteBuffer.position() < journalBatchCompressThreshold) {
             // uncompressed write for single messages or small batches
-            writtenBytes += journalWriteBuffer.position();
-            journalWriteBuffer.flip();
-//            long t = System.nanoTime();
-            channel.write(journalWriteBuffer);
-//            hdrRecorderRaw.recordValue(System.nanoTime() - t);
-            journalWriteBuffer.clear();
-
+            batch = journalWriteBuffer;
         } else {
             // compressed write for bigger batches
-//            long t = System.nanoTime();
-            int originalLength = journalWriteBuffer.position(); // commands code
+            final int originalLength = journalWriteBuffer.position();
             journalWriteBuffer.flip();
-            lz4WriteBuffer.put(OrderCommandType.RESERVED_COMPRESSED.getCode()); // compressed block
-            lz4WriteBuffer.putInt(0); // reserve space
-            lz4WriteBuffer.putInt(0); // reserve space
-            lz4CompressorJournal.compress(journalWriteBuffer, lz4WriteBuffer);
-            journalWriteBuffer.clear();
-            writtenBytes += lz4WriteBuffer.position();
-            int remainingCompressedLength = lz4WriteBuffer.position() - 9; // 1 + 4 + 4
-            lz4WriteBuffer.putInt(1, remainingCompressedLength); // 1 byte offset
-            lz4WriteBuffer.putInt(5, originalLength); // 1 + 4 bytes offset
-            lz4WriteBuffer.flip();
-//            hdrRecorderLz4.recordValue(System.nanoTime() - t);
-            channel.write(lz4WriteBuffer);
-            lz4WriteBuffer.clear();
+            batch = lz4WriteBuffer.clear();
+            batch.put(OrderCommandType.RESERVED_COMPRESSED.getCode());
+            batch.putInt(0); // reserve space for the compressed length
+            batch.putInt(originalLength);
+            lz4CompressorJournal.compress(journalWriteBuffer, batch);
+            batch.putInt(1, batch.position() - 9); // exclude the opcode and both lengths
         }
+
+        batch.flip();
+        try {
+            while (batch.hasRemaining()) {
+                if (channel.write(batch) == 0) {
+                    throw new IOException("Journal write made no progress with " + batch.remaining() + " bytes remaining");
+                }
+            }
+        } catch (IOException ex) {
+            journalWriteFailure = ex;
+            throw ex;
+        }
+        writtenBytes += batch.position();
+        journalWriteBuffer.clear();
 
         if (forceStartNextFile || writtenBytes >= journalFileMaxSize) {
 

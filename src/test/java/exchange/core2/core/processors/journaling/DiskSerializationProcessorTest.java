@@ -45,8 +45,12 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class DiskSerializationProcessorTest {
 
@@ -115,6 +119,93 @@ class DiskSerializationProcessorTest {
 
     // ADD_USER record: opcode, seq, timestamp, serviceFlags, eventsGroup, uid
     private static final int ADD_USER_RECORD_LENGTH = 1 + 8 + 8 + 4 + 8 + 16;
+
+    @Test
+    void replaysPlainBatchAfterShortWrites(@TempDir Path journalDirectory) throws Exception {
+        checkShortWrites(journalDirectory, false);
+    }
+
+    @Test
+    void replaysCompressedBatchAfterShortWrites(@TempDir Path journalDirectory) throws Exception {
+        checkShortWrites(journalDirectory, true);
+    }
+
+    private static void checkShortWrites(Path journalDirectory, boolean compressed) throws Exception {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var initial = InitialStateConfiguration.cleanStartJournaling("test");
+        final var writer = createProcessor(journalDirectory, initial, compressor, 4096, compressed ? 1 : 2048);
+        writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
+        try {
+            writer.writeToJournal(addUser(1), 1, false);
+            final var limited = mock(FileChannel.class);
+            final var file = replaceJournalChannel(writer, limited);
+            when(limited.write(any(ByteBuffer.class))).thenAnswer(invocation -> writeChunk(file, invocation.getArgument(0)));
+            writer.writeToJournal(addUser(2), 2, true);
+        } finally {
+            writer.closeJournal();
+        }
+
+        final byte[] data = Files.readAllBytes(journalDirectory.resolve("test_journal_0_0001.ecj"));
+        if (compressed) {
+            final var header = ByteBuffer.wrap(data);
+            assertEquals(OrderCommandType.RESERVED_COMPRESSED.getCode(), header.get());
+            assertEquals(9 + header.getInt(), data.length);
+            assertEquals(2 * ADD_USER_RECORD_LENGTH, header.getInt());
+        } else {
+            assertEquals(2 * ADD_USER_RECORD_LENGTH, data.length);
+        }
+
+        final var replay = InitialStateConfiguration.lastKnownStateFromJournal("test", 0, 0);
+        final var reader = createProcessor(journalDirectory, replay, compressor);
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 8);
+        assertEquals(2L, reader.replayJournalFull(replay, new ExchangeApi(ring, compressor)));
+        assertEquals(2L, ring.getCursor());
+        assertEquals(OrderCommandType.ADD_USER, ring.get(1).command);
+        assertEquals(TestConstants.uidOf(1), ring.get(1).getUid());
+        assertEquals(OrderCommandType.ADD_USER, ring.get(2).command);
+        assertEquals(TestConstants.uidOf(2), ring.get(2).getUid());
+    }
+
+    @Test
+    void stalledWriteFailsWithoutRewritingThePrefixOnClose(@TempDir Path journalDirectory) throws Exception {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var writer = createProcessor(journalDirectory, InitialStateConfiguration.cleanStartJournaling("test"), compressor);
+        writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
+        try {
+            writer.writeToJournal(addUser(1), 1, false);
+            final var stalled = mock(FileChannel.class);
+            final var file = replaceJournalChannel(writer, stalled);
+            when(stalled.write(any(ByteBuffer.class)))
+                    .thenAnswer(invocation -> writeChunk(file, invocation.getArgument(0)))
+                    .thenReturn(0)
+                    .thenThrow(new AssertionError("Retried a stalled write"));
+            final var failure = assertThrows(IOException.class, writer::flushJournal);
+            assertSame(failure, assertThrows(IOException.class, writer::flushJournal).getCause());
+            assertSame(failure, assertThrows(IOException.class, () -> writer.writeToJournal(addUser(2), 2, true)).getCause());
+        } finally {
+            writer.closeJournal();
+        }
+        assertEquals(8L, Files.size(journalDirectory.resolve("test_journal_0_0001.ecj")));
+    }
+
+    private static int writeChunk(FileChannel file, ByteBuffer buffer) throws IOException {
+        final int limit = buffer.limit();
+        try {
+            buffer.limit(Math.min(limit, buffer.position() + 8));
+            return file.write(buffer);
+        } finally {
+            buffer.limit(limit);
+        }
+    }
+
+    private static FileChannel replaceJournalChannel(DiskSerializationProcessor writer, FileChannel replacement)
+            throws ReflectiveOperationException {
+        final var field = DiskSerializationProcessor.class.getDeclaredField("channel");
+        field.setAccessible(true);
+        final var file = (FileChannel) field.get(writer);
+        field.set(writer, replacement);
+        return file;
+    }
 
     @Test
     void incompleteLastRecordIsNotReplayedAndRemovedOnRecovery(@TempDir Path journalDirectory) throws IOException {
@@ -282,6 +373,11 @@ class DiskSerializationProcessorTest {
 
     private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
                                                               LZ4Compressor compressor, int bufferSize) {
+        return createProcessor(journalDirectory, initial, compressor, bufferSize, 2048);
+    }
+
+    private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
+                                                              LZ4Compressor compressor, int bufferSize, int compressThreshold) {
         return new DiskSerializationProcessor(
                 ExchangeConfiguration.defaultBuilder()
                         .initStateCfg(initial)
@@ -290,7 +386,7 @@ class DiskSerializationProcessorTest {
                         .storageFolder(journalDirectory.toString())
                         .journalFileMaxSize(2 * 1024 * 1024)
                         .journalBufferSize(bufferSize)
-                        .journalBatchCompressThreshold(2048)
+                        .journalBatchCompressThreshold(compressThreshold)
                         .snapshotLz4CompressorFactory(() -> compressor)
                         .journalLz4CompressorFactory(() -> compressor)
                         .build());
