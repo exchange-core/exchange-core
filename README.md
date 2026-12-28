@@ -104,6 +104,14 @@ Benchmark configuration (`PerfLatency#testLatencyBalanced`):
   any load. It is not GC, probably the virtual machine. From about 12M such a stop delays more than 1% of the 3,000,000
   messages.
 
+### Threads and cores
+
+![Which threads may share a core: thread layouts and maximum rates on a Xeon Gold 6244](docs/perf/xeon-6244-thread-layouts.png)
+
+One socket of a two-socket server, the Revelator pipeline and one publishing thread; the other JVM threads run on the second
+socket. The presets pin threads to the reserved CPUs from the highest number down, most layouts with pairs need a
+`threadFactory` of your own.
+
 ## Features
 - HFT optimized. Priority is a limit-order-move operation mean latency (currently ~0.5µs). Cancel operation takes ~0.7µs, placing new order ~1.0µs;
 - In-memory working state for accounting data and order books.
