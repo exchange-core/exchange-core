@@ -72,7 +72,16 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
     /**
      * Move order
      * <p>
-     * newPrice - new price (if 0 or same - order will not moved)
+     * The order is removed from its bucket and re-added as a taker at {@code cmd.price}, so a move can
+     * match immediately and reports its result through {@code cmd.matcherEvent}.
+     * <ul>
+     *   <li>A price of 0 is not ignored. For a currency exchange pair the move is validated: a bid above
+     *       its reserve price fails with {@code MATCHING_MOVE_FAILED_PRICE_OVER_RISK_LIMIT}, and an ask
+     *       priced below the taker fee fails with {@code RISK_ASK_PRICE_LOWER_THAN_FEE}. A fee-free pair
+     *       accepts price 0 and the order rests there.</li>
+     *   <li>An unchanged price is not ignored either. The order still leaves and re-enters its bucket,
+     *       so it loses FIFO priority behind the orders that did not move.</li>
+     * </ul>
      * fills cmd.action  with original original order action
      *
      * @param cmd - order command

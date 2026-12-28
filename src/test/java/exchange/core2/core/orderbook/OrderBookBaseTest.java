@@ -22,6 +22,7 @@ import exchange.core2.tests.util.TestConstants;
 import net.openhft.chronicle.bytes.Bytes;
 import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.OrderAction;
+import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.config.OrdersProcessingConfiguration;
 import exchange.core2.core.common.L2MarketData;
 import exchange.core2.core.common.MatcherEventType;
@@ -438,6 +439,33 @@ public abstract class OrderBookBaseTest {
 
         List<MatcherTradeEvent> events = cmd.extractEvents();
         assertThat(events.size(), is(0));
+    }
+
+    @Test
+    public void moveToSamePriceLosesPriorityAndZeroPriceIsValidated() {
+        clearOrderBook();
+        final UUID first = TestConstants.orderIdOf(501);
+        final UUID second = TestConstants.orderIdOf(502);
+        processAndValidate(OrderCommand.newOrder(GTC, first, UID_1, INITIAL_PRICE, 0, 1, ASK), SUCCESS);
+        processAndValidate(OrderCommand.newOrder(GTC, second, UID_1, INITIAL_PRICE, 0, 1, ASK), SUCCESS);
+
+        // Moving to the same price still re-enters the bucket at the back.
+        processAndValidate(OrderCommand.update(first, UID_1, INITIAL_PRICE), SUCCESS);
+
+        final OrderCommand match = OrderCommand.newOrder(IOC, TestConstants.orderIdOf(503), UID_2, INITIAL_PRICE, 0, 1, BID);
+        processAndValidate(match, SUCCESS);
+        checkEventTrade(match.matcherEvent, 502, INITIAL_PRICE, 1);
+        assertNotNull(orderBook.getOrderById(first));
+        assertNull(orderBook.getOrderById(second));
+
+        final CoreSymbolSpecification spec = getCoreSymbolSpec();
+        final boolean feeFree = spec.type != SymbolType.CURRENCY_EXCHANGE_PAIR
+                || (spec.takerFee == 0 && spec.makerFee == 0);
+        final CommandResultCode zeroMove = IOrderBook.processCommand(orderBook, OrderCommand.update(first, UID_1, 0));
+        assertEquals(feeFree ? SUCCESS : RISK_ASK_PRICE_LOWER_THAN_FEE, zeroMove);
+        if (feeFree) {
+            assertEquals(0L, orderBook.getOrderById(first).getPrice());
+        }
     }
 
     // ------------------------ MATCHING TESTS -----------------------
