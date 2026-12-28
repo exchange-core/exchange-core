@@ -371,11 +371,13 @@ public final class RiskEngine implements WriteBytesMarshallable {
             ((BatchAddAccountsCommand) message).getUsers().forEach((uid, accounts) -> {
                 final long uidHi = uid.getMostSignificantBits();
                 final long uidLo = uid.getLeastSignificantBits();
-                if (userProfileService.addEmptyUserProfile(uidHi, uidLo)) {
-                    accounts.forEachKeyValue((cur, bal) ->
-                            adjustBalance(uidHi, uidLo, cur, bal, 1_000_000_000 + cur, BalanceAdjustmentType.ADJUSTMENT, true));
-                } else {
-                    log.debug("User already exist: {}", uid);
+                if (uidForThisHandler(uidHi, uidLo)) {
+                    if (userProfileService.addEmptyUserProfile(uidHi, uidLo)) {
+                        accounts.forEachKeyValue((cur, bal) ->
+                                adjustBalance(uidHi, uidLo, cur, bal, 1_000_000_000 + cur, BalanceAdjustmentType.ADJUSTMENT, true));
+                    } else {
+                        log.debug("User already exist: {}", uid);
+                    }
                 }
             });
 
