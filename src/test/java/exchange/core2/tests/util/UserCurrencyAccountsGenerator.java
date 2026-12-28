@@ -127,23 +127,23 @@ public final class UserCurrencyAccountsGenerator {
                 requiredMask |= 1L << baseBit;
             }
 
-            final int totalUsersPlusZero = userMasks.length;
-            final int numUsersToSelect = Math.min(totalUsersPlusZero, Math.max(2, symbolMessagesExpected / 5));
+            final int totalUsers = numUsers();
+            final int numUsersToSelect = Math.min(totalUsers, Math.max(2, symbolMessagesExpected / 5));
             final int[] uids = new int[numUsersToSelect];
             int count = 0;
 
             final Random rand = new Random(spec.symbolId);
-            int uid = 1 + rand.nextInt(totalUsersPlusZero - 1);
+            int uid = 1 + rand.nextInt(totalUsers);
             int c = 0;
             do {
                 if ((userMasks[uid] & requiredMask) == requiredMask) {
                     uids[count++] = uid;
                 }
-                if (++uid == totalUsersPlusZero) {
+                if (++uid == userMasks.length) {
                     uid = 1;
                 }
                 c++;
-            } while (count < numUsersToSelect && c < totalUsersPlusZero);
+            } while (count < numUsersToSelect && c < totalUsers);
 
             return count == uids.length ? uids : Arrays.copyOf(uids, count);
         }
@@ -220,13 +220,14 @@ public final class UserCurrencyAccountsGenerator {
             return new int[0];
         }
 
+        final int totalUsers = users2currencies.size() - 1;
         // Target one eligible user per five expected commands, with a minimum target of two if the pool allows.
-        int numUsersToSelect = Math.min(users2currencies.size(), Math.max(2, symbolMessagesExpected / 5));
+        int numUsersToSelect = Math.min(totalUsers, Math.max(2, symbolMessagesExpected / 5));
 
         final int[] uids = new int[numUsersToSelect];
         int count = 0;
         final Random rand = new Random(spec.symbolId);
-        int uid = 1 + rand.nextInt(users2currencies.size() - 1);
+        int uid = 1 + rand.nextInt(totalUsers);
         int c = 0;
         do {
             BitSet accounts = users2currencies.get(uid);
@@ -239,7 +240,7 @@ public final class UserCurrencyAccountsGenerator {
             //uid = 1 + rand.nextInt(users2currencies.size() - 1);
 
             c++;
-        } while (count < numUsersToSelect && c < users2currencies.size());
+        } while (count < numUsersToSelect && c < totalUsers);
 
 //        int expectedUsers = symbolMessagesExpected / 20000;
 //        if (uids.size() < Math.max(2, expectedUsers)) {

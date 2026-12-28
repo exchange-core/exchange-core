@@ -21,6 +21,7 @@ import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.CoreWaitStrategy;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.OrderType;
+import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.api.ApiCancelOrder;
 import exchange.core2.core.common.api.ApiCommand;
 import exchange.core2.core.common.api.ApiMoveOrder;
@@ -110,6 +111,45 @@ class TestDataEfficiencyTest {
             final int[] compactUids = compact.createUserListForSymbol(spec, 5_000);
             assertArrayEquals(legacyUids, compactUids, "UID list mismatch for symbol " + spec.symbolId);
         }
+    }
+
+    @Test
+    void symbolSelectionNeverRepeatsTheOnlyUser() {
+        final var currencies = List.of(TestConstants.CURRENECY_USD);
+        final var compact = UserCurrencyAccountsGenerator.generateUsersCompact(1, currencies);
+        final List<BitSet> legacy = UserCurrencyAccountsGenerator.generateUsers(1, currencies);
+        assertEquals(legacy, compact.toBitSetList());
+
+        for (final int symbolMessagesExpected : new int[]{0, 10, 100}) {
+            assertArrayEquals(new int[]{1}, UserCurrencyAccountsGenerator.createUserListForSymbol(
+                    legacy, TestConstants.SYMBOLSPEC_EUR_USD, symbolMessagesExpected));
+            assertArrayEquals(new int[]{1}, compact.createUserListForSymbol(
+                    TestConstants.SYMBOLSPEC_EUR_USD, symbolMessagesExpected));
+        }
+    }
+
+    @Test
+    void symbolSelectionSkipsIneligibleUsersWithoutRepeatingAndKeepsSeededOrder() {
+        final long[] masks = {0L, 3L, 1L, 3L, 1L, 2L};
+        final var compact = new UserCurrencyAccountsGenerator.CompactUserAccounts(
+                new int[]{TestConstants.CURRENECY_USD, TestConstants.CURRENECY_EUR}, masks, 7);
+        final List<BitSet> legacy = compact.toBitSetList();
+        final CoreSymbolSpecification spec = CoreSymbolSpecification.builder()
+                .symbolId(9269)
+                .type(SymbolType.CURRENCY_EXCHANGE_PAIR)
+                .baseCurrency(TestConstants.CURRENECY_EUR)
+                .quoteCurrency(TestConstants.CURRENECY_USD)
+                .baseScaleK(1)
+                .quoteScaleK(1)
+                .marginBuy(1)
+                .marginSell(1)
+                .takerFee(0)
+                .makerFee(0)
+                .build();
+
+        final int[] expected = {3, 1};
+        assertArrayEquals(expected, UserCurrencyAccountsGenerator.createUserListForSymbol(legacy, spec, 100));
+        assertArrayEquals(expected, compact.createUserListForSymbol(spec, 100));
     }
 
     @Test
