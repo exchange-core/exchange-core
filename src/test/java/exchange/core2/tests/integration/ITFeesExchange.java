@@ -15,9 +15,14 @@
  */
 package exchange.core2.tests.integration;
 
+import exchange.core2.core.common.L2MarketData;
+import exchange.core2.core.common.MatcherEventType;
+import exchange.core2.core.common.MatcherTradeEvent;
+import exchange.core2.core.common.Order;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.OrderType;
 import exchange.core2.core.common.api.ApiCancelOrder;
+import exchange.core2.core.common.api.ApiMoveOrder;
 import exchange.core2.core.common.api.ApiPlaceOrder;
 import exchange.core2.core.common.api.reports.TotalCurrencyBalanceReportResult;
 import exchange.core2.core.common.cmd.CommandResultCode;
@@ -26,6 +31,9 @@ import exchange.core2.tests.util.ExchangeTestContainer;
 import exchange.core2.tests.util.TestConstants;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+
+import java.util.List;
+import java.util.UUID;
 
 import static exchange.core2.core.common.OrderType.GTC;
 import static exchange.core2.tests.util.TestConstants.*;
@@ -36,7 +44,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * TODO IOC reject tests
- * TODO GTC move matching
  */
 
 public abstract class ITFeesExchange {
@@ -116,6 +123,152 @@ public abstract class ITFeesExchange {
             assertThat(totalBal2.getClientsBalancesSum().get(CURRENECY_XBT), is(btcAmount));
             assertThat(totalBal2.getFees().get(CURRENECY_LTC), is(0L));
             assertThat(totalBal2.getFees().get(CURRENECY_XBT), is(0L));
+        }
+    }
+
+
+    @Test
+    @Timeout(10)
+    public void shouldProcessFees_GtcMoveMatchingKeepsReserveAndFeeOverrides() throws Exception {
+
+        try (final ExchangeTestContainer container = ExchangeTestContainer.create(getPerformanceConfiguration())) {
+            container.initFeeSymbols();
+
+            final long sellerXbtAmount = 2_000_000L;
+            final long buyerLtcAmount = 10_000_000L;
+            container.createUserWithMoney(UID_1, CURRENECY_XBT, sellerXbtAmount);
+            container.createUserWithMoney(UID_2, CURRENECY_LTC, buyerLtcAmount);
+
+            final long askPrice = 105L;
+            final long askSize = 2L;
+            final long askMakerFee = 7L;
+            final UUID askOrderId = TestConstants.orderIdOf(101L);
+            container.submitCommandSync(ApiPlaceOrder.builder()
+                    .uid(UID_1)
+                    .orderId(askOrderId)
+                    .price(askPrice)
+                    .reservePrice(askPrice)
+                    .size(askSize)
+                    .action(OrderAction.ASK)
+                    .orderType(GTC)
+                    .symbol(SYMBOL_EXCHANGE_FEE)
+                    .orderMakerFee(askMakerFee)
+                    .build(), CommandResultCode.SUCCESS);
+
+            final long bidPrice = 100L;
+            final long bidReservePrice = 110L;
+            final long bidSize = 3L;
+            final long bidTakerFee = 3L;
+            final long bidMakerFee = 10L;
+            final UUID bidOrderId = TestConstants.orderIdOf(102L);
+            final long bidHold = bidSize * (bidReservePrice * step + bidMakerFee);
+            container.submitCommandSync(ApiPlaceOrder.builder()
+                    .uid(UID_2)
+                    .orderId(bidOrderId)
+                    .price(bidPrice)
+                    .reservePrice(bidReservePrice)
+                    .size(bidSize)
+                    .action(OrderAction.BID)
+                    .orderType(GTC)
+                    .symbol(SYMBOL_EXCHANGE_FEE)
+                    .orderTakerFee(bidTakerFee)
+                    .orderMakerFee(bidMakerFee)
+                    .build(), CommandResultCode.SUCCESS);
+
+            container.validateUserState(UID_1, profile -> {
+                final Order order = profile.fetchIndexedOrders().get(askOrderId);
+                assertThat(order.price, is(askPrice));
+                assertThat(order.size, is(askSize));
+                assertThat(order.orderMakerFee, is(askMakerFee));
+                assertThat(profile.getAccounts().get(CURRENECY_XBT), is(0L));
+            });
+            container.validateUserState(UID_2, profile -> {
+                final Order order = profile.fetchIndexedOrders().get(bidOrderId);
+                assertThat(order.price, is(bidPrice));
+                assertThat(order.reserveBidPrice, is(bidReservePrice));
+                assertThat(order.orderTakerFee, is(bidTakerFee));
+                assertThat(order.orderMakerFee, is(bidMakerFee));
+                assertThat(profile.getAccounts().get(CURRENECY_LTC), is(buyerLtcAmount - bidHold));
+            });
+
+            // move the bid through the ask: 2 lots fill at 105 and 1 lot remains resting at the new price
+            final long remainingHold = (bidSize - askSize) * (bidReservePrice * step + bidMakerFee);
+            container.submitCommandSync(ApiMoveOrder.builder()
+                    .uid(UID_2)
+                    .orderId(bidOrderId)
+                    .newPrice(askPrice)
+                    .symbol(SYMBOL_EXCHANGE_FEE)
+                    .build(), cmd -> {
+                assertThat(cmd.resultCode, is(CommandResultCode.SUCCESS));
+                assertThat(cmd.action, is(OrderAction.BID));
+                assertThat(cmd.reserveBidPrice, is(bidReservePrice));
+                assertThat(cmd.orderTakerFee, is(bidTakerFee));
+                assertThat(cmd.orderMakerFee, is(bidMakerFee));
+
+                final List<MatcherTradeEvent> events = cmd.extractEvents();
+                assertThat(events.size(), is(1));
+                final MatcherTradeEvent evt = events.get(0);
+                assertThat(evt.eventType, is(MatcherEventType.TRADE));
+                assertThat(evt.price, is(askPrice));
+                assertThat(evt.size, is(askSize));
+                assertThat(evt.activeOrderCompleted, is(false));
+                assertThat(evt.matchedOrderCompleted, is(true));
+                assertThat(evt.getMatchedOrderId(), is(askOrderId));
+                assertThat(evt.getMatchedOrderUid(), is(UID_1));
+                assertThat(evt.getMatchedOrderMakerFee(), is(askMakerFee));
+                assertThat(evt.getMatchedOrderTakerFee(), is(-1L));
+            });
+
+            final long tradedNotional = askSize * askPrice * step;
+            final long sellerFee = askSize * askMakerFee;
+            final long buyerFee = askSize * bidTakerFee;
+            final long totalFees = sellerFee + buyerFee;
+
+            container.validateUserState(UID_1, profile -> {
+                assertThat(profile.getAccounts().get(CURRENECY_LTC), is(tradedNotional - sellerFee));
+                assertThat(profile.getAccounts().get(CURRENECY_XBT), is(0L));
+                assertTrue(profile.fetchIndexedOrders().isEmpty());
+            });
+            container.validateUserState(UID_2, profile -> {
+                assertThat(profile.getAccounts().get(CURRENECY_LTC), is(buyerLtcAmount - tradedNotional - buyerFee - remainingHold));
+                assertThat(profile.getAccounts().get(CURRENECY_XBT), is(askSize * SYMBOLSPECFEE_XBT_LTC.baseScaleK));
+                final Order order = profile.fetchIndexedOrders().get(bidOrderId);
+                assertThat(order.price, is(askPrice));
+                assertThat(order.reserveBidPrice, is(bidReservePrice));
+                assertThat(order.orderTakerFee, is(bidTakerFee));
+                assertThat(order.orderMakerFee, is(bidMakerFee));
+                assertThat(order.size - order.filled, is(bidSize - askSize));
+            });
+
+            final TotalCurrencyBalanceReportResult totalBalAfterMove = container.totalBalanceReport();
+            assertTrue(totalBalAfterMove.isGlobalBalancesAllZero());
+            assertThat(totalBalAfterMove.getFees().get(CURRENECY_LTC), is(totalFees));
+            assertThat(totalBalAfterMove.getClientsBalancesSum().get(CURRENECY_LTC), is(buyerLtcAmount - totalFees));
+            assertThat(totalBalAfterMove.getClientsBalancesSum().get(CURRENECY_XBT), is(sellerXbtAmount));
+
+            // cancel the remaining lot: its hold is released without any extra fee
+            container.submitCommandSync(ApiCancelOrder.builder()
+                    .uid(UID_2)
+                    .orderId(bidOrderId)
+                    .symbol(SYMBOL_EXCHANGE_FEE)
+                    .build(), CommandResultCode.SUCCESS);
+
+            container.validateUserState(UID_2, profile -> {
+                assertThat(profile.getAccounts().get(CURRENECY_LTC), is(buyerLtcAmount - tradedNotional - buyerFee));
+                assertThat(profile.getAccounts().get(CURRENECY_XBT), is(askSize * SYMBOLSPECFEE_XBT_LTC.baseScaleK));
+                assertTrue(profile.fetchIndexedOrders().isEmpty());
+            });
+
+            final L2MarketData book = container.requestCurrentOrderBook(SYMBOL_EXCHANGE_FEE);
+            assertThat(book.askSize, is(0));
+            assertThat(book.bidSize, is(0));
+
+            final TotalCurrencyBalanceReportResult totalBalAfterCancel = container.totalBalanceReport();
+            assertTrue(totalBalAfterCancel.isGlobalBalancesAllZero());
+            assertThat(totalBalAfterCancel.getFees().get(CURRENECY_LTC), is(totalFees));
+            assertThat(totalBalAfterCancel.getFees().get(CURRENECY_XBT), is(0L));
+            assertThat(totalBalAfterCancel.getClientsBalancesSum().get(CURRENECY_LTC), is(buyerLtcAmount - totalFees));
+            assertThat(totalBalAfterCancel.getClientsBalancesSum().get(CURRENECY_XBT), is(sellerXbtAmount));
         }
     }
 
