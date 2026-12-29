@@ -207,6 +207,35 @@ public final class SingleUserReportResult implements ReportResult {
             this.pendingBuySize = pendingBuySize;
         }
 
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof Position other
+                    && this.quoteCurrency == other.quoteCurrency
+                    && this.direction == other.direction
+                    && this.openVolume == other.openVolume
+                    && this.openPriceSum == other.openPriceSum
+                    && this.profit == other.profit
+                    && this.pendingSellSize == other.pendingSellSize
+                    && this.pendingBuySize == other.pendingBuySize;
+        }
+
+        @Override
+        public int hashCode() {
+            final int prime = 59;
+            int result = 1;
+            result = result * prime + this.quoteCurrency;
+            result = result * prime + (this.direction == null ? 43 : this.direction.hashCode());
+            result = result * prime + Long.hashCode(this.openVolume);
+            result = result * prime + Long.hashCode(this.openPriceSum);
+            result = result * prime + Long.hashCode(this.profit);
+            result = result * prime + Long.hashCode(this.pendingSellSize);
+            result = result * prime + Long.hashCode(this.pendingBuySize);
+            return result;
+        }
+
         public int getQuoteCurrency() {
             return this.quoteCurrency;
         }

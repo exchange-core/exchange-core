@@ -199,6 +199,7 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
             case SUSPEND_USER -> ApiSuspendUser.builder().uid(cmd.getUid()).build();
             case RESUME_USER -> ApiResumeUser.builder().uid(cmd.getUid()).build();
             case REMOVE_USER -> ApiRemoveUser.builder().uid(cmd.getUid()).build();
+            case RESET -> ApiReset.builder().build();
             case BALANCE_ADJUSTMENT -> new ApiAdjustUserBalance(
                     cmd.getUid(), cmd.symbol, cmd.price, cmd.orderIdLo, BalanceAdjustmentType.of(cmd.orderType.getCode()));
             case BINARY_DATA_COMMAND -> cmd.resultCode == CommandResultCode.ACCEPTED
