@@ -41,7 +41,7 @@ public final class ApiPlaceOrder extends ApiCommand {
     @Override
     public String toString() {
         return "[ADD o" + orderId + " s" + symbol + " u" + uid + " " + (action == OrderAction.ASK ? 'A' : 'B')
-                + ":" + (orderType == OrderType.IOC ? "IOC" : "GTC")
+                + ":" + (orderType == null ? "GTC" : orderType.name())
                 + ":" + price + ":" + size + ":orderTakerFee:" + orderTakerFee + ":orderMakerFee:" + orderMakerFee
                 + (expireAt != 0L ? ":expireAt:" + expireAt : "") + "]";
         //(reservePrice != 0 ? ("(R" + reservePrice + ")") : "") +

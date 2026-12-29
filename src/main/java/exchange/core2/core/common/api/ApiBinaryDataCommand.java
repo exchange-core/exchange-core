@@ -21,9 +21,13 @@ import java.util.Objects;
 
 public final class ApiBinaryDataCommand extends ApiCommand {
 
-    // transfer unique id
-    // can be constant unless going to push data concurrently
+    /**
+     * Transfer IDs must be unique across overlapping binary commands and report queries.
+     * Omitting the builder's ID lets submitCommandAsync assign one on each submission.
+     * An explicit zero is a valid ID.
+     */
     public final int transferId;
+    public final boolean hasExplicitTransferId;
 
     // serializable object
     public final BinaryDataCommand data;
@@ -34,8 +38,13 @@ public final class ApiBinaryDataCommand extends ApiCommand {
     }
 
     public ApiBinaryDataCommand(int transferId, BinaryDataCommand data) {
+        this(transferId, data, true);
+    }
+
+    private ApiBinaryDataCommand(int transferId, BinaryDataCommand data, boolean hasExplicitTransferId) {
         this.transferId = transferId;
         this.data = data;
+        this.hasExplicitTransferId = hasExplicitTransferId;
     }
 
     public static ApiBinaryDataCommandBuilder builder() {
@@ -69,6 +78,7 @@ public final class ApiBinaryDataCommand extends ApiCommand {
 
     public static class ApiBinaryDataCommandBuilder {
         private int transferId;
+        private boolean hasExplicitTransferId;
         private BinaryDataCommand data;
 
         ApiBinaryDataCommandBuilder() {
@@ -76,6 +86,7 @@ public final class ApiBinaryDataCommand extends ApiCommand {
 
         public ApiBinaryDataCommandBuilder transferId(int transferId) {
             this.transferId = transferId;
+            this.hasExplicitTransferId = true;
             return this;
         }
 
@@ -85,7 +96,7 @@ public final class ApiBinaryDataCommand extends ApiCommand {
         }
 
         public ApiBinaryDataCommand build() {
-            return new ApiBinaryDataCommand(this.transferId, this.data);
+            return new ApiBinaryDataCommand(transferId, data, hasExplicitTransferId);
         }
 
         @Override

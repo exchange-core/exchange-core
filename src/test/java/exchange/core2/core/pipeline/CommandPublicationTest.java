@@ -19,6 +19,8 @@ import com.lmax.disruptor.RingBuffer;
 import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.OrderType;
+import exchange.core2.core.common.api.ApiBinaryDataCommand;
+import exchange.core2.core.common.api.binary.BatchAddSymbolsCommand;
 import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
@@ -26,13 +28,63 @@ import net.jpountz.lz4.LZ4Factory;
 import org.agrona.collections.LongLongConsumer;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
+import java.util.List;
 import java.util.function.ObjLongConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CommandPublicationTest {
+
+    @Test
+    void asyncBinaryCommandsAssignAnIdPerSubmissionWhenOmitted() {
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 8);
+        final var api = new ExchangeApi(ring, LZ4Factory.fastestJavaInstance().fastCompressor());
+        final var command = ApiBinaryDataCommand.builder().data(new BatchAddSymbolsCommand(List.of())).build();
+
+        // A generated ID can itself be zero, so check for a fixed ID across submissions.
+        final var ids = new HashSet<Integer>();
+        for (int i = 0; i < 3; i++) {
+            api.submitCommandAsync(command);
+            ids.add(ring.get(ring.getCursor()).userCookie);
+        }
+        assertTrue(ids.size() > 1);
+    }
+
+    @Test
+    void asyncBinaryCommandsPreserveExplicitZero() {
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 8);
+        final var api = new ExchangeApi(ring, LZ4Factory.fastestJavaInstance().fastCompressor());
+        final var payload = new BatchAddSymbolsCommand(List.of());
+        for (var command : List.of(new ApiBinaryDataCommand(0, payload),
+                ApiBinaryDataCommand.builder().data(payload).transferId(0).build())) {
+            api.submitCommandAsync(command);
+            assertEquals(0, ring.get(ring.getCursor()).userCookie);
+        }
+    }
+
+    @Test
+    void asyncBinaryCommandsKeepTheirTransferIdsAndCompleteBySequence() {
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 8);
+        final var api = new ExchangeApi(ring, LZ4Factory.fastestJavaInstance().fastCompressor());
+        final var payload = new BatchAddSymbolsCommand(List.of());
+        final var first = api.submitCommandAsync(new ApiBinaryDataCommand(42, payload));
+        final long firstSeq = ring.getCursor();
+        final var second = api.submitCommandAsync(new ApiBinaryDataCommand(Integer.MIN_VALUE, payload));
+        final long secondSeq = ring.getCursor();
+        assertEquals(42, ring.get(firstSeq).userCookie);
+        assertEquals(Integer.MIN_VALUE, ring.get(secondSeq).userCookie);
+
+        ring.get(secondSeq).resultCode = CommandResultCode.BINARY_COMMAND_FAILED;
+        api.processResult(secondSeq, ring.get(secondSeq));
+        ring.get(firstSeq).resultCode = CommandResultCode.SUCCESS;
+        api.processResult(firstSeq, ring.get(firstSeq));
+        assertEquals(CommandResultCode.SUCCESS, first.getNow(null));
+        assertEquals(CommandResultCode.BINARY_COMMAND_FAILED, second.getNow(null));
+    }
 
     @Test
     void failedTranslationCannotExecuteThePreviousContentsOfAWrappedSlot() {
