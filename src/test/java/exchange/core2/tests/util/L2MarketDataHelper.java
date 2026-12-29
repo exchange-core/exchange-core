@@ -31,12 +31,12 @@ public class L2MarketDataHelper {
     private long[] bidOrders;
 
     public L2MarketDataHelper(L2MarketData l2) {
-        askPrices = Arrays.copyOf(l2.askPrices, l2.askPrices.length);
-        askVolumes = Arrays.copyOf(l2.askVolumes, l2.askVolumes.length);
-        askOrders = Arrays.copyOf(l2.askOrders, l2.askOrders.length);
-        bidPrices = Arrays.copyOf(l2.bidPrices, l2.bidPrices.length);
-        bidVolumes = Arrays.copyOf(l2.bidVolumes, l2.bidVolumes.length);
-        bidOrders = Arrays.copyOf(l2.bidOrders, l2.bidOrders.length);
+        askPrices = l2.getAskPricesCopy();
+        askVolumes = l2.getAskVolumesCopy();
+        askOrders = l2.getAskOrdersCopy();
+        bidPrices = l2.getBidPricesCopy();
+        bidVolumes = l2.getBidVolumesCopy();
+        bidOrders = l2.getBidOrdersCopy();
     }
 
     public L2MarketData build() {
