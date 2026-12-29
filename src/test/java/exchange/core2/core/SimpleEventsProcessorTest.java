@@ -25,6 +25,7 @@ import exchange.core2.core.common.api.ApiCancelOrder;
 import exchange.core2.core.common.api.ApiPlaceOrder;
 import exchange.core2.core.common.api.ApiReduceOrder;
 import exchange.core2.core.common.api.ApiRemoveUser;
+import exchange.core2.core.common.api.ApiReset;
 import exchange.core2.core.common.api.ApiResumeUser;
 import exchange.core2.core.common.api.ApiSuspendUser;
 import exchange.core2.core.common.cmd.CommandResultCode;
@@ -133,6 +134,25 @@ public final class SimpleEventsProcessorTest {
                 new IEventsHandler.ApiCommandResult(ApiResumeUser.builder().uid(uid).build(), CommandResultCode.USER_MGMT_USER_NOT_SUSPENDED, 11L),
                 new IEventsHandler.ApiCommandResult(ApiRemoveUser.builder().uid(uid).build(), CommandResultCode.SUCCESS, 12L)), results);
         assertEquals(List.of(123L, 124L, 125L), results.stream().map(result -> result.command.timestamp).toList());
+    }
+
+    @Test
+    public void shouldReportResetResult() {
+        final var cmd = OrderCommand.builder()
+                .command(OrderCommandType.RESET)
+                .resultCode(CommandResultCode.SUCCESS)
+                .timestamp(123L)
+                .build();
+
+        processor.accept(cmd, 10L);
+
+        verify(handler, times(1)).commandResult(commandResultCaptor.capture());
+        verifyNoMoreInteractions(handler);
+        final var result = commandResultCaptor.getValue();
+        assertEquals(ApiReset.builder().build(), result.getCommand());
+        assertEquals(CommandResultCode.SUCCESS, result.getResultCode());
+        assertEquals(10L, result.getSeq());
+        assertEquals(123L, result.command.timestamp);
     }
 
     @Test
