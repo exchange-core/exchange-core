@@ -20,16 +20,23 @@ import exchange.core2.core.common.L2MarketData;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.api.ApiNop;
 import exchange.core2.core.common.api.ApiPlaceOrder;
+import exchange.core2.core.common.api.reports.ReportQuery;
 import exchange.core2.core.common.api.reports.SingleUserReportQuery;
+import exchange.core2.core.common.api.reports.SingleUserReportResult;
 import exchange.core2.core.common.api.reports.StateHashReportQuery;
+import exchange.core2.core.common.api.reports.StateHashReportResult;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.core.orderbook.OrderBookDirectImpl;
 import exchange.core2.core.orderbook.OrderBookEventsHelper;
+import exchange.core2.core.processors.MatchingEngineRouter;
+import exchange.core2.core.processors.RiskEngine;
 import exchange.core2.core.processors.SymbolSpecificationProvider;
 import exchange.core2.tests.util.ExchangeTestContainer;
 import exchange.core2.tests.util.TestConstants;
+import net.openhft.chronicle.bytes.BytesIn;
+import net.openhft.chronicle.bytes.BytesOut;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -37,7 +44,9 @@ import org.junit.jupiter.api.Timeout;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -51,6 +60,7 @@ import static exchange.core2.core.common.api.reports.StateHashReportResult.Modul
 import static exchange.core2.core.common.api.reports.StateHashReportResult.SubmoduleType.RISK_BINARY_CMD_PROCESSOR;
 import static exchange.core2.core.common.api.reports.StateHashReportResult.SubmoduleType.RISK_SYMBOL_SPEC_PROVIDER;
 import static exchange.core2.core.common.api.reports.StateHashReportResult.createKey;
+import static exchange.core2.core.common.cmd.CommandResultCode.REPORT_QUERY_UNKNOWN_TYPE;
 import static exchange.core2.core.common.cmd.CommandResultCode.SUCCESS;
 import static exchange.core2.core.common.cmd.OrderCommandType.BINARY_DATA_QUERY;
 import static exchange.core2.core.common.cmd.OrderCommandType.ORDER_BOOK_REQUEST;
@@ -67,6 +77,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FullAsyncResponseIntegrationTest {
@@ -278,6 +289,55 @@ class FullAsyncResponseIntegrationTest {
 
             assertEquals(orderSeq.get(), response.marketData.referenceSeq);
             assertArrayEquals(new long[]{1600}, response.marketData.getAskPricesCopy());
+        }
+    }
+
+    @Test
+    @Timeout(10)
+    void unknownReportQueryFailsInsteadOfReturningAnEmptyReport() throws Exception {
+        try (ExchangeTestContainer container = ExchangeTestContainer.create(PerformanceConfiguration.baseBuilder().build())) {
+            final ExchangeApi api = container.getApi();
+
+            final ReportQuery<StateHashReportResult> unknownQuery = new ReportQuery<StateHashReportResult>() {
+                @Override
+                public int getReportTypeCode() {
+                    return 90_001;
+                }
+
+                @Override
+                public void writeMarshallable(final BytesOut bytes) {
+                }
+
+                @Override
+                public StateHashReportResult createResult(final Stream<BytesIn> sections) {
+                    return StateHashReportResult.merge(sections);
+                }
+
+                @Override
+                public Optional<StateHashReportResult> process(final MatchingEngineRouter matchingEngine) {
+                    throw new AssertionError("an unregistered query must never be processed");
+                }
+
+                @Override
+                public Optional<StateHashReportResult> process(final RiskEngine riskEngine) {
+                    throw new AssertionError("an unregistered query must never be processed");
+                }
+            };
+
+            assertEquals(REPORT_QUERY_UNKNOWN_TYPE,
+                    api.submitQueryAsync(unknownQuery, 1, cmd -> cmd.resultCode).get(3, SECONDS));
+
+            final ExecutionException failure = assertThrows(ExecutionException.class,
+                    () -> api.processReport(unknownQuery, 2).get(3, SECONDS));
+            assertTrue(failure.getCause() instanceof IllegalStateException);
+            assertTrue(failure.getCause().getMessage().contains("REPORT_QUERY_UNKNOWN_TYPE"));
+
+            // registered queries still work, including shards that legitimately contribute no section
+            final StateHashReportResult control = api.processReport(new StateHashReportQuery(), 3).get(3, SECONDS);
+            assertFalse(control.getHashCodes().isEmpty());
+            final SingleUserReportResult missing = api.processReport(
+                    new SingleUserReportQuery(TestConstants.uidOf(999)), 4).get(3, SECONDS);
+            assertEquals(SingleUserReportResult.QueryExecutionStatus.USER_NOT_FOUND, missing.getQueryExecutionStatus());
         }
     }
 }
