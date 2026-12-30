@@ -73,6 +73,43 @@ class DiskSerializationProcessorTest {
 
 
     @Test
+    void autoSelectsHighestJournalSeqNotHighestId(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "ranked";
+        writeSnapshotFile(journalDirectory, exchangeId, 101, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 101, "RE", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 50, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 50, "RE", 0);
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                logLine(101, "ME", 0, "100") + logLine(101, "RE", 0, "100")
+                        + logLine(50, "ME", 0, "150") + logLine(50, "RE", 0, "150")
+                        + logLine(6, "ME", 0, "200") + logLine(6, "RE", 0, "200"));
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(50L, processor.resolveSnapshotId(cfg));
+        assertEquals(150L, processor.resolveSnapshotBaseSeq(cfg));
+    }
+
+    @Test
+    void autoFailsClearlyWhenJournalSeqDoesNotOrderSnapshots(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "tied";
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "RE", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 8, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 8, "RE", 0);
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                logLine(7, "ME", 0, "100") + logLine(7, "RE", 0, "100")
+                        + logLine(8, "ME", 0, "100") + logLine(8, "RE", 0, "100"));
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var ex = assertThrows(IllegalStateException.class,
+                () -> createProcessor(journalDirectory, cfg, compressor));
+        assertTrue(ex.getMessage().contains("same journalSeq"), ex.getMessage());
+    }
+
+    @Test
     void autoAcceptsValidLastMainLogLineWithoutNewline(@TempDir Path journalDirectory) throws IOException {
         final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
         final String exchangeId = "trimmed";

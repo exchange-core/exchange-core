@@ -88,6 +88,44 @@ final class ITSnapshotAutoRecovery {
 
     @Test
     @Timeout(30)
+    void restartSelectsLatestByJournalSeqWhenIdsDecrease(@TempDir Path dir) throws Exception {
+        final String exchangeId = "AUTO4";
+        final long firstId;
+        final long secondId;
+        final long expectedHash;
+        final ExchangeCore first = createCore(dir, InitialStateConfiguration.cleanStartJournaling(exchangeId));
+        try {
+            final ExchangeApi api = first.getApi();
+            initTrading(api);
+            submit(api, order(1, UID_1, ASK, 1700, 2));
+            final ApiPersistState firstSnapshot = ApiPersistState.builder().dumpId(101).build();
+            submit(api, firstSnapshot);
+            firstId = firstSnapshot.dumpId;
+            assertEquals(101L, firstId);
+            submit(api, order(2, UID_2, BID, 1600, 1));
+            final ApiPersistState secondSnapshot = ApiPersistState.builder().dumpId(50).build();
+            submit(api, secondSnapshot);
+            secondId = secondSnapshot.dumpId;
+            assertEquals(50L, secondId);
+            submit(api, order(3, UID_1, ASK, 1710, 3));
+            expectedHash = stateHash(api);
+        } finally {
+            first.shutdown(10, TimeUnit.SECONDS);
+        }
+
+        final ExchangeCore recovered = createCore(dir, InitialStateConfiguration.lastKnownStateFromJournal(exchangeId));
+        try {
+            final ExchangeApi api = recovered.getApi();
+            assertEquals(expectedHash, stateHash(api));
+            assertEquals(2L, api.requestOrderBookAsync(SYMBOL_MARGIN, 10).get(5, TimeUnit.SECONDS).askSize);
+            assertEquals(1L, api.requestOrderBookAsync(SYMBOL_MARGIN, 10).get(5, TimeUnit.SECONDS).bidSize);
+        } finally {
+            recovered.shutdown(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    @Timeout(30)
     void restartSkipsInterruptedLatestSnapshotAndUsesPrevious(@TempDir Path dir) throws Exception {
         final String exchangeId = "AUTO2";
         final long firstId;

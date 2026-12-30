@@ -44,7 +44,15 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
@@ -959,6 +967,10 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         }
         final Map<Long, Map<String, MainLogRecord>> records = parseMainLog(mainLog);
         final List<Long> skipped = new ArrayList<>();
+        // Snapshot ids only need to be unique and nonzero, so rank complete
+        // candidates by their validated RE journalSeq instead of by id.
+        Long selectedId = null;
+        long selectedBaseSeq = 0;
         for (final long snapshotId : completeFiles) {
             final Map<String, MainLogRecord> parts = records.get(snapshotId);
             if (parts == null || !parts.keySet().containsAll(expectedParts)) {
@@ -983,13 +995,23 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                 throw new IllegalStateException("Cannot determine base sequence for snapshot " + snapshotId
                         + ": no risk engine entry in " + mainLog);
             }
-            if (!skipped.isEmpty()) {
-                log.info("Skipped incomplete snapshots {} while selecting snapshot {}", skipped, snapshotId);
+            if (selectedId == null || base > selectedBaseSeq) {
+                selectedId = snapshotId;
+                selectedBaseSeq = base;
+            } else if (base == selectedBaseSeq) {
+                throw new IllegalStateException("Cannot determine the latest snapshot for exchange '" + exchangeId
+                        + "' in " + mainLog + ": snapshots " + selectedId + " and " + snapshotId
+                        + " report the same journalSeq " + base);
             }
-            return new ResolvedState(snapshotId, base);
         }
-        throw new IllegalStateException("No complete snapshot found for exchange '" + exchangeId + "' in " + folder
-                + " (skipped incomplete snapshot ids: " + skipped + ")");
+        if (selectedId == null) {
+            throw new IllegalStateException("No complete snapshot found for exchange '" + exchangeId + "' in " + folder
+                    + " (skipped incomplete snapshot ids: " + skipped + ")");
+        }
+        if (!skipped.isEmpty()) {
+            log.info("Skipped incomplete snapshots {} while selecting snapshot {}", skipped, selectedId);
+        }
+        return new ResolvedState(selectedId, selectedBaseSeq);
     }
 
     private Map<Long, Set<String>> scanSnapshotFiles() {
