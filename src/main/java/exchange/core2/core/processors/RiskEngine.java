@@ -508,6 +508,13 @@ public final class RiskEngine implements WriteBytesMarshallable {
                 log.warn("{} risk result={} uid={}: Can not place {}", cmd.getOrderId(), resultCode, userProfile.uid(), cmd);
                 log.warn("{} accounts:{}", cmd.getOrderId(), userProfile.accountsToString());
             }
+            // Surface specific validation failures so clients can tell a malformed
+            // order apart from a balance problem; genuine fund shortages already
+            // arrive here as RISK_NSF from placeOrder.
+            if (resultCode == CommandResultCode.RISK_INVALID_RESERVE_BID_PRICE
+                    || resultCode == CommandResultCode.RISK_ASK_PRICE_LOWER_THAN_FEE) {
+                return resultCode;
+            }
             return CommandResultCode.RISK_NSF;
         }
 
