@@ -147,20 +147,25 @@ public final class BinaryCommandsProcessor implements WriteBytesMarshallable, St
 
                 if (cmd.command == OrderCommandType.BINARY_DATA_QUERY) {
 
-                    deserializeQuery(bytesIn)
-                            .flatMap(reportQueriesHandler::handleReport)
-                            .ifPresent(res -> {
-                                // allocateElasticDirect uses Chronicle's off-heap allocator (not bounded by
-                                // -XX:MaxDirectMemorySize), so it MUST be explicitly released after use.
-                                final NativeBytes<Void> bytes = Bytes.allocateElasticDirect(128);
-                                try {
-                                    res.writeMarshallable(bytes);
-                                    final MatcherTradeEvent binaryEventsChain = eventsHelper.createBinaryEventsChain(cmd.timestamp, section, bytes);
-                                    UnsafeUtils.appendEventsVolatile(cmd, binaryEventsChain);
-                                } finally {
-                                    bytes.releaseLast();
-                                }
-                            });
+                    final Optional<ReportQuery<?>> query = deserializeQuery(bytesIn);
+                    if (query.isEmpty()) {
+                        // an unknown or undeserializable query must not look like an empty report
+                        result = CommandResultCode.REPORT_QUERY_UNKNOWN_TYPE;
+                    } else {
+                        query.flatMap(reportQueriesHandler::handleReport)
+                                .ifPresent(res -> {
+                                    // allocateElasticDirect uses Chronicle's off-heap allocator (not bounded by
+                                    // -XX:MaxDirectMemorySize), so it MUST be explicitly released after use.
+                                    final NativeBytes<Void> bytes = Bytes.allocateElasticDirect(128);
+                                    try {
+                                        res.writeMarshallable(bytes);
+                                        final MatcherTradeEvent binaryEventsChain = eventsHelper.createBinaryEventsChain(cmd.timestamp, section, bytes);
+                                        UnsafeUtils.appendEventsVolatile(cmd, binaryEventsChain);
+                                    } finally {
+                                        bytes.releaseLast();
+                                    }
+                                });
+                    }
 
                 } else if (cmd.command == OrderCommandType.BINARY_DATA_COMMAND) {
 
