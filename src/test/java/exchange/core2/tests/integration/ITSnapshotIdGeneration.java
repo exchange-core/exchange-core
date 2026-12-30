@@ -36,6 +36,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static exchange.core2.core.common.OrderAction.ASK;
@@ -119,13 +121,13 @@ final class ITSnapshotIdGeneration {
     private static void initTrading(ExchangeApi api) throws Exception {
         assertEquals(SUCCESS, api.submitBinaryDataAsync(new BatchAddSymbolsCommand(SYMBOLSPEC_EUR_USD))
                 .get(5, TimeUnit.SECONDS));
-        for (final var uid : java.util.List.of(UID_1, UID_2)) {
+        for (final var uid : List.of(UID_1, UID_2)) {
             submit(api, new ApiAddUser(uid));
             submit(api, new ApiAdjustUserBalance(uid, CURRENECY_USD, 100_000, 1));
         }
     }
 
-    private static ApiCommand order(long id, java.util.UUID uid, long price, long size) {
+    private static ApiCommand order(long id, UUID uid, long price, long size) {
         return ApiPlaceOrder.builder()
                 .symbol(SYMBOL_MARGIN)
                 .uid(uid)

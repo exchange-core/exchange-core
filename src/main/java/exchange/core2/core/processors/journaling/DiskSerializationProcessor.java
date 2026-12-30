@@ -44,7 +44,13 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
-import java.util.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -75,6 +81,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private final long baseSeq;
     private final AtomicLong nextSnapshotId;
+    private String snapshotIdScanFailure;
 
     private final ByteBuffer journalWriteBuffer;
     private final ByteBuffer lz4WriteBuffer;
@@ -911,6 +918,12 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     @Override
     public long generateSnapshotId() {
+        final String scanFailure = snapshotIdScanFailure;
+        if (scanFailure != null) {
+            throw new IllegalStateException("Cannot generate a snapshot id for exchange '" + exchangeId
+                    + "': existing snapshot metadata could not be scanned (" + scanFailure
+                    + "). An explicit nonzero dumpId can still be used.");
+        }
         while (true) {
             final long current = nextSnapshotId.get();
             if (current == Long.MAX_VALUE) {
@@ -933,42 +946,78 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private long findMaxSnapshotId() {
         long max = 0;
-        if (Files.isDirectory(folder)) {
-            final Pattern pattern = Pattern.compile(
-                    Pattern.quote(exchangeId) + "_snapshot_(\\d+)_(RE|ME)(\\d+)\\.ecs");
-            try (final Stream<Path> files = Files.list(folder)) {
-                final Iterator<Path> iterator = files.iterator();
-                while (iterator.hasNext()) {
-                    final Matcher matcher = pattern.matcher(iterator.next().getFileName().toString());
-                    if (matcher.matches()) {
-                        try {
-                            max = Math.max(max, Long.parseLong(matcher.group(1)));
-                        } catch (NumberFormatException ignored) {
-                            // Ignore an unparseable id; generated ids still avoid readable ids.
-                        }
+        final BasicFileAttributes folderAttrs;
+        try {
+            folderAttrs = Files.readAttributes(folder, BasicFileAttributes.class);
+        } catch (NoSuchFileException ex) {
+            return max; // no snapshot metadata on disk yet
+        } catch (IOException ex) {
+            snapshotIdScanFailure = "could not read storage folder " + folder + ": " + ex.getMessage();
+            return max;
+        }
+        if (!folderAttrs.isDirectory()) {
+            snapshotIdScanFailure = "storage folder " + folder + " is not a directory";
+            return max;
+        }
+        final Pattern snapshotPattern = Pattern.compile(
+                Pattern.quote(exchangeId) + "_snapshot_(\\d+)_(RE|ME)(\\d+)\\.ecs");
+        final Pattern journalPattern = Pattern.compile(
+                Pattern.quote(exchangeId) + "_journal_(\\d+)_[0-9A-Fa-f]+\\.ecj");
+        try (final Stream<Path> files = Files.list(folder)) {
+            final Iterator<Path> iterator = files.iterator();
+            while (iterator.hasNext()) {
+                final String fileName = iterator.next().getFileName().toString();
+                String idGroup = null;
+                final Matcher snapshotMatcher = snapshotPattern.matcher(fileName);
+                if (snapshotMatcher.matches()) {
+                    idGroup = snapshotMatcher.group(1);
+                } else {
+                    final Matcher journalMatcher = journalPattern.matcher(fileName);
+                    if (journalMatcher.matches()) {
+                        idGroup = journalMatcher.group(1);
                     }
                 }
-            } catch (IOException ex) {
-                log.warn("Could not list snapshot directory {} for snapshot ids: {}", folder, ex.getMessage());
+                if (idGroup == null) {
+                    continue;
+                }
+                try {
+                    max = Math.max(max, Long.parseLong(idGroup));
+                } catch (NumberFormatException ignored) {
+                    // Ignore an unparseable id; generated ids still avoid readable ids.
+                }
             }
+        } catch (IOException ex) {
+            snapshotIdScanFailure = "could not list storage folder " + folder + ": " + ex.getMessage();
+            return max;
         }
         final Path mainLog = resolveMainLogPath();
-        if (Files.exists(mainLog)) {
-            final Pattern pattern = Pattern.compile("snapshotId=(-?\\d+)");
-            try (final Stream<String> lines = Files.lines(mainLog, java.nio.charset.StandardCharsets.UTF_8)) {
-                final Iterator<String> iterator = lines.iterator();
-                while (iterator.hasNext()) {
-                    final Matcher matcher = pattern.matcher(iterator.next());
-                    if (matcher.find()) {
-                        try {
-                            max = Math.max(max, Long.parseLong(matcher.group(1)));
-                        } catch (NumberFormatException ignored) {
-                        }
+        final BasicFileAttributes mainLogAttrs;
+        try {
+            mainLogAttrs = Files.readAttributes(mainLog, BasicFileAttributes.class);
+        } catch (NoSuchFileException ex) {
+            return max; // main log absent: snapshot and journal files are the only metadata
+        } catch (IOException ex) {
+            snapshotIdScanFailure = "could not read main log " + mainLog + ": " + ex.getMessage();
+            return max;
+        }
+        if (!mainLogAttrs.isRegularFile()) {
+            snapshotIdScanFailure = "main log " + mainLog + " is not a regular file";
+            return max;
+        }
+        final Pattern pattern = Pattern.compile("snapshotId=(-?\\d+)");
+        try (final Stream<String> lines = Files.lines(mainLog, java.nio.charset.StandardCharsets.UTF_8)) {
+            final Iterator<String> iterator = lines.iterator();
+            while (iterator.hasNext()) {
+                final Matcher matcher = pattern.matcher(iterator.next());
+                if (matcher.find()) {
+                    try {
+                        max = Math.max(max, Long.parseLong(matcher.group(1)));
+                    } catch (NumberFormatException ignored) {
                     }
                 }
-            } catch (IOException | UncheckedIOException ex) {
-                log.warn("Could not scan main log {} for snapshot ids: {}", mainLog, ex.getMessage());
             }
+        } catch (IOException | UncheckedIOException ex) {
+            snapshotIdScanFailure = "could not read main log " + mainLog + ": " + ex.getMessage();
         }
         return max;
     }

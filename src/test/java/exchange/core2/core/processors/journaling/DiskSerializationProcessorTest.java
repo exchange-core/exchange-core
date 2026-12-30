@@ -80,6 +80,30 @@ class DiskSerializationProcessorTest {
     }
 
     @Test
+    void generatedIdSkipsAnOrphanJournal(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        Files.createFile(journalDirectory.resolve("generated_journal_1_0001.ecj"));
+        final var cfg = InitialStateConfiguration.cleanStartJournaling("generated");
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(2L, processor.generateSnapshotId());
+    }
+
+    @Test
+    void generatedIdFailsClearlyWhenScanIsIncomplete(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "unreadable";
+        Files.createDirectory(journalDirectory.resolve(exchangeId + ".eca"));
+        final var cfg = InitialStateConfiguration.cleanStartJournaling(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        final var ex = assertThrows(IllegalStateException.class, processor::generateSnapshotId);
+        assertTrue(ex.getMessage().contains("unreadable.eca") && ex.getMessage().contains("explicit nonzero dumpId"),
+                ex.getMessage());
+        processor.registerSnapshotId(10L);
+        final var stillFailing = assertThrows(IllegalStateException.class, processor::generateSnapshotId);
+        assertTrue(stillFailing.getMessage().contains("explicit nonzero dumpId"), stillFailing.getMessage());
+    }
+
+    @Test
     void shutdownBeforeFirstJournaledCommand(@TempDir Path journalDirectory) throws IOException {
         final LZ4Compressor compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
         final InitialStateConfiguration initial = InitialStateConfiguration.cleanStartJournaling("test");
