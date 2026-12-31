@@ -970,6 +970,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
         // Snapshot ids only need to be unique and nonzero, so rank complete
         // candidates by their validated RE journalSeq instead of by id.
         Long selectedId = null;
+        Long tiedId = null;
         long selectedBaseSeq = 0;
         for (final long snapshotId : completeFiles) {
             final Map<String, MainLogRecord> parts = records.get(snapshotId);
@@ -998,15 +999,21 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             if (selectedId == null || base > selectedBaseSeq) {
                 selectedId = snapshotId;
                 selectedBaseSeq = base;
+                tiedId = null;
             } else if (base == selectedBaseSeq) {
-                throw new IllegalStateException("Cannot determine the latest snapshot for exchange '" + exchangeId
-                        + "' in " + mainLog + ": snapshots " + selectedId + " and " + snapshotId
-                        + " report the same journalSeq " + base);
+                // A tie only matters when it involves the highest sequence seen so far;
+                // a later, higher sequence supersedes it.
+                tiedId = snapshotId;
             }
         }
         if (selectedId == null) {
             throw new IllegalStateException("No complete snapshot found for exchange '" + exchangeId + "' in " + folder
                     + " (skipped incomplete snapshot ids: " + skipped + ")");
+        }
+        if (tiedId != null) {
+            throw new IllegalStateException("Cannot determine the latest snapshot for exchange '" + exchangeId
+                    + "' in " + mainLog + ": snapshots " + selectedId + " and " + tiedId
+                    + " report the same journalSeq " + selectedBaseSeq);
         }
         if (!skipped.isEmpty()) {
             log.info("Skipped incomplete snapshots {} while selecting snapshot {}", skipped, selectedId);
@@ -1020,15 +1027,17 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             return result;
         }
         final Pattern pattern = Pattern.compile(
-                Pattern.quote(exchangeId) + "_snapshot_(\\d+)_(RE|ME)(\\d+)\\.ecs");
+                Pattern.quote(exchangeId) + "_snapshot_(-?\\d+)_(RE|ME)(\\d+)\\.ecs");
         try (final Stream<Path> files = Files.list(folder)) {
             files.forEach(path -> {
                 final Matcher matcher = pattern.matcher(path.getFileName().toString());
                 if (matcher.matches()) {
                     try {
                         final long snapshotId = Long.parseLong(matcher.group(1));
-                        result.computeIfAbsent(snapshotId, ignored -> new HashSet<>())
-                                .add(matcher.group(2) + matcher.group(3));
+                        if (snapshotId != 0) {
+                            result.computeIfAbsent(snapshotId, ignored -> new HashSet<>())
+                                    .add(matcher.group(2) + matcher.group(3));
+                        }
                     } catch (NumberFormatException ignored) {
                     }
                 }

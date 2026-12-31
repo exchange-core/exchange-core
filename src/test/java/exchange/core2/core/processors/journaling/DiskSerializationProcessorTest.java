@@ -92,6 +92,39 @@ class DiskSerializationProcessorTest {
     }
 
     @Test
+    void discoversANegativeSnapshotId(@TempDir Path journalDirectory) throws IOException {
+        assertLatest(journalDirectory, -50, 200, new long[][]{{101, 100}, {-50, 200}});
+    }
+
+    @Test
+    void ignoresATieBelowTheHighestSequence(@TempDir Path journalDirectory) throws IOException {
+        assertLatest(journalDirectory, 101, 200, new long[][]{{103, 100}, {102, 100}, {101, 200}});
+    }
+
+    @Test
+    void ignoresAZeroSnapshotId(@TempDir Path journalDirectory) throws IOException {
+        assertLatest(journalDirectory, 101, 100, new long[][]{{101, 100}, {0, 200}});
+    }
+
+    private static void assertLatest(Path journalDirectory, long expectedId, long expectedBaseSeq,
+                                     long[][] snapshots) throws IOException {
+        final String exchangeId = "ranked";
+        final var log = new StringBuilder();
+        for (final long[] pair : snapshots) {
+            for (final String type : new String[]{"ME", "RE"}) {
+                writeSnapshotFile(journalDirectory, exchangeId, pair[0], type, 0);
+                log.append(logLine(pair[0], type, 0, Long.toString(pair[1])));
+            }
+        }
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"), log.toString());
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg,
+                LZ4Factory.fastestJavaInstance().fastCompressor());
+        assertEquals(expectedId, processor.resolveSnapshotId(cfg));
+        assertEquals(expectedBaseSeq, processor.resolveSnapshotBaseSeq(cfg));
+    }
+
+    @Test
     void autoFailsClearlyWhenJournalSeqDoesNotOrderSnapshots(@TempDir Path journalDirectory) throws IOException {
         final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
         final String exchangeId = "tied";
