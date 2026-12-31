@@ -148,6 +148,7 @@ public final class ExchangeCore {
         };
 
         this.api = new ExchangeApi(pipeline, perfCfg.getBinaryCommandsLz4CompressorFactory().get());
+        this.api.configureSnapshotIdGenerator(serializationProcessor::generateSnapshotId, serializationProcessor::registerSnapshotId);
         this.pipeline.attachApi(this.api);
     }
 
