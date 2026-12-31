@@ -44,7 +44,7 @@ public final class InitialStateConfiguration {
      * and replay stops at the first later command. A binary message split into several commands takes effect
      * only if its last command is within the limit.
      * Set to 0 to ignore the journal, or Long.MAX_VALUE to read full available journal (or until reading error).
-     * Any other value requires journaling to be disabled in SerializationConfiguration, otherwise startup fails.
+     * Any other value requires journaling to be disabled in SerializationConfiguration, otherwise building ExchangeCore fails.
      */
     private final long journalTimestampNs;
 

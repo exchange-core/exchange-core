@@ -72,8 +72,6 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
     private final long baseSeq;
 
-    private final boolean journalingEnabled;
-
     private final ByteBuffer journalWriteBuffer;
     private final ByteBuffer lz4WriteBuffer;
 
@@ -123,11 +121,19 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
 
         final InitialStateConfiguration initStateCfg = exchangeConfig.getInitStateCfg();
 
+        // checked here, so that an invalid configuration fails before any worker thread is started
+        final long timestampLimitNs = initStateCfg.getJournalTimestampNs();
+        if (exchangeConfig.getSerializationCfg().isEnableJournaling()
+                && timestampLimitNs != 0 && timestampLimitNs != Long.MAX_VALUE) {
+            // new commands would follow a state that lacks the later records of the same journal
+            throw new IllegalStateException("Journaling cannot be enabled after a replay up to journalTimestampNs="
+                    + timestampLimitNs + ". Disable journaling, or use 0 or Long.MAX_VALUE");
+        }
+
         this.exchangeId = initStateCfg.getExchangeId();
         this.folder = Paths.get(diskConfig.getStorageFolder());
         this.baseSnapshotId = initStateCfg.getSnapshotId();
         this.baseSeq = initStateCfg.getSnapshotBaseSeq();
-        this.journalingEnabled = exchangeConfig.getSerializationCfg().isEnableJournaling();
 
         final PerformanceConfiguration perfCfg = exchangeConfig.getPerformanceCfg();
 
@@ -892,11 +898,6 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
     @Override
     public void replayJournalFullAndThenEnableJouraling(InitialStateConfiguration initialStateConfiguration, ExchangeApi exchangeApi) {
         final long timestampLimitNs = initialStateConfiguration.getJournalTimestampNs();
-        if (journalingEnabled && timestampLimitNs != 0 && timestampLimitNs != Long.MAX_VALUE) {
-            // new commands would follow a state that lacks the later records of the same journal
-            throw new IllegalStateException("Journaling cannot be enabled after a replay up to journalTimestampNs="
-                    + timestampLimitNs + ". Disable journaling, or use 0 or Long.MAX_VALUE");
-        }
         final ReplayResult replay = replayJournal(initialStateConfiguration, exchangeApi);
         if (replay.incompleteFile() != null && timestampLimitNs == Long.MAX_VALUE) {
             // Journaling goes on in a new file, which would leave the incomplete record in the middle of the journal.

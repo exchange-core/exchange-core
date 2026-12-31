@@ -18,6 +18,7 @@ package exchange.core2.core.processors.journaling;
 import exchange.core2.tests.util.TestConstants;
 import com.lmax.disruptor.RingBuffer;
 import exchange.core2.core.ExchangeApi;
+import exchange.core2.core.ExchangeCore;
 import exchange.core2.core.common.Order;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.OrderFees;
@@ -26,6 +27,8 @@ import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.InitialStateConfiguration;
+import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.orderbook.OrderBookDirectImpl.DirectOrder;
 import net.jpountz.lz4.LZ4Compressor;
@@ -41,6 +44,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -366,13 +372,46 @@ class DiskSerializationProcessorTest {
         truncate(file, ADD_USER_RECORD_LENGTH + 20);
 
         final var replay = replayUpTo(150);
-        final var processor = createProcessor(journalDirectory, replay, compressor, SerializationConfiguration.DISK_JOURNALING);
-        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
-        final var api = new ExchangeApi(ring, compressor);
 
-        assertThrows(IllegalStateException.class, () -> processor.replayJournalFullAndThenEnableJouraling(replay, api));
-        assertEquals(-1L, ring.getCursor());
+        assertThrows(IllegalStateException.class,
+                () -> createProcessor(journalDirectory, replay, compressor, SerializationConfiguration.DISK_JOURNALING));
         assertEquals(ADD_USER_RECORD_LENGTH + 20, Files.size(file));
+    }
+
+    @Test
+    void invalidCutoffLeavesNoWorkers(@TempDir Path journalDirectory) {
+        final var threads = new CopyOnWriteArrayList<Thread>();
+        final var perf = PerformanceConfiguration.baseBuilder()
+                .pipelineType(PipelineType.DISRUPTOR)
+                .threadFactory(task -> {
+                    final Thread thread = new Thread(task);
+                    threads.add(thread);
+                    return thread;
+                })
+                .build();
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var disk = diskConfig(journalDirectory, compressor, 64 * 1024, 2048);
+        final var config = ExchangeConfiguration.defaultBuilder()
+                .performanceCfg(perf)
+                .initStateCfg(replayUpTo(150))
+                .serializationCfg(new SerializationConfiguration(true, cfg -> new DiskSerializationProcessor(cfg, disk)))
+                .build();
+
+        final var core = new AtomicReference<ExchangeCore>();
+        try {
+            final var ex = assertThrows(IllegalStateException.class, () -> {
+                core.set(new ExchangeCore((cmd, seq) -> {
+                }, config));
+                threads.clear(); // exclude the loader threads used during construction
+                core.get().startup();
+            });
+            assertTrue(ex.getMessage().contains("journalTimestampNs"), ex.getMessage());
+            assertFalse(threads.stream().anyMatch(Thread::isAlive));
+        } finally {
+            if (core.get() != null && threads.stream().anyMatch(Thread::isAlive)) {
+                core.get().shutdown(5, TimeUnit.SECONDS);
+            }
+        }
     }
 
     @Test

@@ -375,8 +375,8 @@ For `baseSeq`, use `journalSeq` from the `RE` entry for that snapshot in `<excha
 For older entries that only have `seq`, add the previous run's configured base sequence (zero on a clean start) to `seq`.
 
 To rebuild the state as of an earlier time, set `journalTimestampNs` on the configuration to that exchange time and
-use `SerializationConfiguration.DISK_SNAPSHOT_ONLY`. Commands up to and including that time are replayed. Startup
-fails if journaling is enabled with such a limit, because new commands would be journaled after records that were not
+use `SerializationConfiguration.DISK_SNAPSHOT_ONLY`. Commands up to and including that time are replayed. Building
+`ExchangeCore` fails if journaling is enabled with such a limit, because new commands would be journaled after records that were not
 replayed.
 
 Keep a complete snapshot and its journal partitions together. Replay stops at a missing partition, and
