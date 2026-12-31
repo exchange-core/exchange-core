@@ -49,6 +49,7 @@ import static exchange.core2.tests.util.TestConstants.orderIdOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * TODO test reserve price validation for BID orders in exchange mode
@@ -481,6 +482,30 @@ public abstract class OrderBookBaseTest {
             assertThat(orderById(4001L).getPrice(), is(0L));
             assertThat(snapshot.askPrices[0], is(0L));
         }
+    }
+
+    @Test
+    public void shouldPreserveSettlementFieldsWhenMoveRejectedByReservePrice() {
+        assumeTrue(getCoreSymbolSpec().type == SymbolType.CURRENCY_EXCHANGE_PAIR,
+                "reserve price validation applies to exchange symbols");
+
+        clearOrderBook();
+        final OrderCommand bid = OrderCommand.newOrder(GTC, TestConstants.orderIdOf(1L), UID_1, 100L, 110L, 1L, BID);
+        bid.orderTakerFee = 7L;
+        bid.orderMakerFee = 3L;
+        processAndValidate(bid, SUCCESS);
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2L), UID_2, 111L, 0L, 1L, ASK), SUCCESS);
+
+        final L2MarketData before = orderBook.getL2MarketDataSnapshot();
+        final OrderCommand move = OrderCommand.update(TestConstants.orderIdOf(1L), UID_1, 111L);
+        processAndValidate(move, MATCHING_MOVE_FAILED_PRICE_OVER_RISK_LIMIT);
+
+        assertNull(move.matcherEvent);
+        assertEquals(before, orderBook.getL2MarketDataSnapshot());
+        assertEquals(BID, move.action);
+        assertEquals(110L, move.reserveBidPrice);
+        assertEquals(7L, move.orderTakerFee);
+        assertEquals(3L, move.orderMakerFee);
     }
 
     // ------------------------ MATCHING TESTS -----------------------
