@@ -595,6 +595,8 @@ public final class OrderBookNaiveImpl implements IOrderBook {
         });
         askBuckets.values().forEach(bucketConsumer);
         bidBuckets.values().forEach(bucketConsumer);
+        // UUID order: signed most significant bits, then signed least significant bits
+        list.sort(Comparator.comparingLong(Order::getOrderIdHi).thenComparingLong(Order::getOrderIdLo));
         return list;
     }
 
