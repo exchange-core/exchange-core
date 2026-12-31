@@ -47,6 +47,7 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Objects;
 import java.util.Optional;
@@ -371,11 +372,17 @@ public final class RiskEngine implements WriteBytesMarshallable {
             ((BatchAddAccountsCommand) message).getUsers().forEach((uid, accounts) -> {
                 final long uidHi = uid.getMostSignificantBits();
                 final long uidLo = uid.getLeastSignificantBits();
-                if (userProfileService.addEmptyUserProfile(uidHi, uidLo)) {
-                    accounts.forEachKeyValue((cur, bal) ->
-                            adjustBalance(uidHi, uidLo, cur, bal, 1_000_000_000 + cur, BalanceAdjustmentType.ADJUSTMENT, true));
-                } else {
-                    log.debug("User already exist: {}", uid);
+                if (uidForThisHandler(uidHi, uidLo)) {
+                    if (userProfileService.addEmptyUserProfile(uidHi, uidLo)) {
+                        // one adjustment counter per profile: apply synthetic ids in ascending currency order
+                        final int[] currencies = accounts.keySet().toArray();
+                        Arrays.sort(currencies);
+                        for (final int cur : currencies) {
+                            adjustBalance(uidHi, uidLo, cur, accounts.get(cur), 1_000_000_000L + cur, BalanceAdjustmentType.ADJUSTMENT, true);
+                        }
+                    } else {
+                        log.debug("User already exist: {}", uid);
+                    }
                 }
             });
 
