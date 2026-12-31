@@ -45,13 +45,13 @@ import static exchange.core2.core.common.OrderAction.ASK;
 import static exchange.core2.core.common.OrderAction.BID;
 import static exchange.core2.core.common.OrderType.*;
 import static exchange.core2.core.common.cmd.CommandResultCode.*;
+import static exchange.core2.tests.util.TestConstants.orderIdOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * TODO tests where IOC order is not fully matched because of limit price (similar to GTC tests)
  * TODO test reserve price validation for BID orders in exchange mode
  */
 public abstract class OrderBookBaseTest {
@@ -609,6 +609,31 @@ public abstract class OrderBookBaseTest {
 
         // 6 trades generated, first comes rejection with size=25 left unmatched
         checkEventRejection(events.get(0), 25L, 400000L, MAX_PRICE + 1);
+    }
+
+    @Test
+    public void shouldMatchIocOrderPartialUntilLimitPrice() {
+        for (var side : OrderAction.values()) {
+            clearOrderBook();
+            var makerSide = side.opposite();
+            var nextPrice = side == BID ? 101 : 99;
+            processAndValidate(OrderCommand.newOrder(GTC, orderIdOf(1), UID_1, 100, 110, 2, makerSide), SUCCESS);
+            processAndValidate(OrderCommand.newOrder(GTC, orderIdOf(2), UID_1, nextPrice, 110, 3, makerSide), SUCCESS);
+
+            var ioc = OrderCommand.newOrder(IOC, orderIdOf(3), UID_2, 100, 110, 4, side);
+            processAndValidate(ioc, SUCCESS);
+
+            var events = ioc.extractEvents();
+            assertEquals(2, events.size());
+            checkEventRejection(events.get(0), 2, 100, 110L);
+            checkEventTrade(events.get(1), 1, 100, 2);
+            assertFalse(events.get(1).activeOrderCompleted);
+            assertTrue(events.get(1).matchedOrderCompleted);
+            assertNull(orderBook.getOrderById(orderIdOf(1)));
+            assertNull(orderBook.getOrderById(orderIdOf(3)));
+            assertEquals(0L, orderBook.getOrderById(orderIdOf(2)).getFilled());
+            assertEquals(3L, orderBook.getTotalOrdersVolume(makerSide));
+        }
     }
 
     // ---------------------- FOK BUDGET ORDERS ---------------------------
