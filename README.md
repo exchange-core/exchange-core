@@ -285,7 +285,10 @@ released) or when its owner moves it (result `MATCHING_ORDER_EXPIRED`). Until th
 and its owner can still cancel or reduce it. FOK checks do not count expired orders.
 
 ```java
-// the client picks order ids; any UUID works, a duplicate of a resting order is rejected
+// the client picks order ids; any UUID works.
+// A duplicate id is checked only when a GTC order is about to rest, after matching:
+// a second GTC with a resting order's id can still trade, only the unfilled remainder is rejected
+// (nothing is rejected if it fills completely). Resending an order is therefore not idempotent.
 UUID order1 = UUID.randomUUID();
 UUID order2 = UUID.randomUUID();
 
