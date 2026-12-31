@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -101,6 +102,31 @@ class DiskSerializationProcessorTest {
         processor.registerSnapshotId(10L);
         final var stillFailing = assertThrows(IllegalStateException.class, processor::generateSnapshotId);
         assertTrue(stillFailing.getMessage().contains("explicit nonzero dumpId"), stillFailing.getMessage());
+    }
+
+    @Test
+    void lateDirectoryReadFailureDisablesAutomaticIds(@TempDir Path journalDirectory) {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var cfg = InitialStateConfiguration.cleanStartJournaling("scan");
+        final var listing = Stream.concat(
+                Stream.of(journalDirectory.resolve("scan_journal_7_0001.ecj")),
+                Stream.<Path>generate(() -> {
+                    throw new UncheckedIOException(new IOException("simulated read failure"));
+                }));
+
+        final DiskSerializationProcessor processor;
+        try (var files = org.mockito.Mockito.mockStatic(Files.class, call -> {
+            if (call.getMethod().getName().equals("list") && journalDirectory.equals(call.getArgument(0))) {
+                return listing;
+            }
+            return call.callRealMethod();
+        })) {
+            processor = createProcessor(journalDirectory, cfg, compressor);
+        }
+
+        processor.registerSnapshotId(10L);
+        final var ex = assertThrows(IllegalStateException.class, processor::generateSnapshotId);
+        assertTrue(ex.getMessage().contains("simulated read failure"), ex.getMessage());
     }
 
     @Test

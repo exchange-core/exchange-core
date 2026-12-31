@@ -986,7 +986,7 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
                     // Ignore an unparseable id; generated ids still avoid readable ids.
                 }
             }
-        } catch (IOException ex) {
+        } catch (IOException | UncheckedIOException ex) {
             snapshotIdScanFailure = "could not list storage folder " + folder + ": " + ex.getMessage();
             return max;
         }
