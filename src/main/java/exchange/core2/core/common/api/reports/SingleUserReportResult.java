@@ -66,10 +66,29 @@ public final class SingleUserReportResult implements ReportResult {
         return new SingleUserReportResult(uid, null, null, null, null, QueryExecutionStatus.USER_NOT_FOUND);
     }
 
+    /**
+     * Index open orders by UUID across all symbols.
+     * Use {@link #fetchIndexedOrdersBySymbol()} when IDs are unique only within a symbol.
+     *
+     * @throws IllegalStateException if more than one open order has the same UUID
+     */
     public Map<UUID, Order> fetchIndexedOrders() {
         return orders.stream()
                 .flatMap(Collection::stream)
                 .collect(Collectors.toMap(Order::getOrderId, ord -> ord));
+    }
+
+    /**
+     * Index open orders first by symbol, then by order UUID. Different books can
+     * accept the same UUID, so each symbol gets its own index.
+     */
+    public IntObjectHashMap<Map<UUID, Order>> fetchIndexedOrdersBySymbol() {
+        final IntObjectHashMap<Map<UUID, Order>> indexed = new IntObjectHashMap<>();
+        if (orders != null) {
+            orders.forEachKeyValue((symbol, symbolOrders) -> indexed.put(symbol,
+                    symbolOrders.stream().collect(Collectors.toMap(Order::getOrderId, order -> order))));
+        }
+        return indexed;
     }
 
     private SingleUserReportResult(final BytesIn bytesIn) {
