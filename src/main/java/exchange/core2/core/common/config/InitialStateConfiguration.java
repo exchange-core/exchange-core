@@ -40,6 +40,12 @@ public final class InitialStateConfiguration {
     private final long snapshotBaseSeq;
 
     /*
+     * When true, discover the latest complete snapshot and its base sequence
+     * from the storage folder. Intended for lastKnownStateFromJournal(exchangeId).
+     */
+    private final boolean discoverLatestSnapshot;
+
+    /*
      * When loading from journal, it will stop replaying commands as soon as this timestamp reached.
      * Set to 0 to ignore the journal, or Long.MAX_VALUE to read full available journal (or until reading error).
      */
@@ -52,7 +58,7 @@ public final class InitialStateConfiguration {
     private final boolean throwIfSnapshotNotFound;
 
     public boolean fromSnapshot() {
-        return snapshotId != 0;
+        return snapshotId != 0 || discoverLatestSnapshot;
     }
 
     /**
@@ -123,17 +129,44 @@ public final class InitialStateConfiguration {
                 .build();
     }
 
+    /**
+     * Restore the latest complete snapshot found on disk, replay its journal,
+     * and resume journaling. Fails if no complete snapshot can be used.
+     *
+     * @param exchangeId Exchange ID
+     * @return configuration that discovers the latest complete snapshot automatically
+     */
+    public static InitialStateConfiguration lastKnownStateFromJournal(String exchangeId) {
+        return InitialStateConfiguration.builder()
+                .exchangeId(exchangeId)
+                .discoverLatestSnapshot(true)
+                .throwIfSnapshotNotFound(true)
+                .journalTimestampNs(Long.MAX_VALUE)
+                .build();
+    }
+
     public InitialStateConfiguration(
             String exchangeId,
             long snapshotId,
             long snapshotBaseSeq,
             long journalTimestampNs,
             boolean throwIfSnapshotNotFound) {
+        this(exchangeId, snapshotId, snapshotBaseSeq, journalTimestampNs, throwIfSnapshotNotFound, false);
+    }
+
+    public InitialStateConfiguration(
+            String exchangeId,
+            long snapshotId,
+            long snapshotBaseSeq,
+            long journalTimestampNs,
+            boolean throwIfSnapshotNotFound,
+            boolean discoverLatestSnapshot) {
         this.exchangeId = exchangeId;
         this.snapshotId = snapshotId;
         this.snapshotBaseSeq = snapshotBaseSeq;
         this.journalTimestampNs = journalTimestampNs;
         this.throwIfSnapshotNotFound = throwIfSnapshotNotFound;
+        this.discoverLatestSnapshot = discoverLatestSnapshot;
     }
 
     public static InitialStateConfigurationBuilder builder() {
@@ -152,6 +185,10 @@ public final class InitialStateConfiguration {
         return this.snapshotBaseSeq;
     }
 
+    public boolean isDiscoverLatestSnapshot() {
+        return this.discoverLatestSnapshot;
+    }
+
     public long getJournalTimestampNs() {
         return this.journalTimestampNs;
     }
@@ -166,7 +203,8 @@ public final class InitialStateConfiguration {
                 + ", snapshotId=" + this.getSnapshotId()
                 + ", snapshotBaseSeq=" + this.getSnapshotBaseSeq()
                 + ", journalTimestampNs=" + this.getJournalTimestampNs()
-                + ", throwIfSnapshotNotFound=" + this.isThrowIfSnapshotNotFound() + ")";
+                + ", throwIfSnapshotNotFound=" + this.isThrowIfSnapshotNotFound()
+                + ", discoverLatestSnapshot=" + this.isDiscoverLatestSnapshot() + ")";
     }
 
     public static class InitialStateConfigurationBuilder {
@@ -175,6 +213,7 @@ public final class InitialStateConfiguration {
         private long snapshotBaseSeq;
         private long journalTimestampNs;
         private boolean throwIfSnapshotNotFound;
+        private boolean discoverLatestSnapshot;
 
         InitialStateConfigurationBuilder() {
         }
@@ -204,13 +243,19 @@ public final class InitialStateConfiguration {
             return this;
         }
 
+        public InitialStateConfigurationBuilder discoverLatestSnapshot(boolean discoverLatestSnapshot) {
+            this.discoverLatestSnapshot = discoverLatestSnapshot;
+            return this;
+        }
+
         public InitialStateConfiguration build() {
             return new InitialStateConfiguration(
                     this.exchangeId,
                     this.snapshotId,
                     this.snapshotBaseSeq,
                     this.journalTimestampNs,
-                    this.throwIfSnapshotNotFound);
+                    this.throwIfSnapshotNotFound,
+                    this.discoverLatestSnapshot);
         }
 
         @Override
@@ -219,7 +264,8 @@ public final class InitialStateConfiguration {
                     + ", snapshotId=" + this.snapshotId
                     + ", snapshotBaseSeq=" + this.snapshotBaseSeq
                     + ", journalTimestampNs=" + this.journalTimestampNs
-                    + ", throwIfSnapshotNotFound=" + this.throwIfSnapshotNotFound + ")";
+                    + ", throwIfSnapshotNotFound=" + this.throwIfSnapshotNotFound
+                    + ", discoverLatestSnapshot=" + this.discoverLatestSnapshot + ")";
         }
     }
 }

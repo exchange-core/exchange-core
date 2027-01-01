@@ -13,7 +13,10 @@ five order types plus good-till-time orders, takes per-order fees, can stop self
   `--enable-native-access=ALL-UNNAMED`; the test JVM options in [pom.xml](pom.xml) (surefire `argLine`) are a
   reference for the module flags.
 - **Users and orders are `java.util.UUID`**, not `long`: `uid` and `orderId` in the API commands, events and
-  reports. Any UUID version works. The client picks order IDs; a duplicate of a resting order is rejected.
+  reports. Any UUID version works. The client picks order IDs. A duplicate ID is checked only after matching, when
+  the unfilled part of a `GTC` order is about to rest: a second `GTC` with the ID of a resting order can still trade, and
+  only its remainder is rejected (nothing is rejected if it fills completely). Repeating a UUID therefore does not make
+  order placement idempotent.
 - **The core sets the command time**: every command gets an exchange time, nanoseconds since the Unix epoch, before
   journaling, from `PerformanceConfiguration.epochNanoClock`. `ExchangeApi` no longer sets wall-clock or caller
   time. Replayed commands keep their journaled time.

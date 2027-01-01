@@ -129,7 +129,7 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
         if (ISerializationProcessor.canLoadFromSnapshot(serializationProcessor, initStateCfg, shardId, MODULE_ME)) {
 
             final DeserializedData deserialized = serializationProcessor.loadData(
-                    initStateCfg.getSnapshotId(),
+                    serializationProcessor.resolveSnapshotId(initStateCfg),
                     ISerializationProcessor.SerializedModuleType.MATCHING_ENGINE_ROUTER,
                     shardId,
                     bytesIn -> {

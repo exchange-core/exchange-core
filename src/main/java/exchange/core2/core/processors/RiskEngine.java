@@ -47,6 +47,7 @@ import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Objects;
 import java.util.Optional;
@@ -123,7 +124,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
             // TODO refactor, change to creator (simpler init)`
             final State state = serializationProcessor.loadData(
-                    initStateCfg.getSnapshotId(),
+                    serializationProcessor.resolveSnapshotId(initStateCfg),
                     MODULE_RE,
                     shardId,
                     bytesIn -> {
@@ -371,11 +372,17 @@ public final class RiskEngine implements WriteBytesMarshallable {
             ((BatchAddAccountsCommand) message).getUsers().forEach((uid, accounts) -> {
                 final long uidHi = uid.getMostSignificantBits();
                 final long uidLo = uid.getLeastSignificantBits();
-                if (userProfileService.addEmptyUserProfile(uidHi, uidLo)) {
-                    accounts.forEachKeyValue((cur, bal) ->
-                            adjustBalance(uidHi, uidLo, cur, bal, 1_000_000_000 + cur, BalanceAdjustmentType.ADJUSTMENT, true));
-                } else {
-                    log.debug("User already exist: {}", uid);
+                if (uidForThisHandler(uidHi, uidLo)) {
+                    if (userProfileService.addEmptyUserProfile(uidHi, uidLo)) {
+                        // one adjustment counter per profile: apply synthetic ids in ascending currency order
+                        final int[] currencies = accounts.keySet().toArray();
+                        Arrays.sort(currencies);
+                        for (final int cur : currencies) {
+                            adjustBalance(uidHi, uidLo, cur, accounts.get(cur), 1_000_000_000L + cur, BalanceAdjustmentType.ADJUSTMENT, true);
+                        }
+                    } else {
+                        log.debug("User already exist: {}", uid);
+                    }
                 }
             });
 
@@ -505,6 +512,13 @@ public final class RiskEngine implements WriteBytesMarshallable {
             if (log.isWarnEnabled()) {
                 log.warn("{} risk result={} uid={}: Can not place {}", cmd.getOrderId(), resultCode, userProfile.uid(), cmd);
                 log.warn("{} accounts:{}", cmd.getOrderId(), userProfile.accountsToString());
+            }
+            // Surface specific validation failures so clients can tell a malformed
+            // order apart from a balance problem; genuine fund shortages already
+            // arrive here as RISK_NSF from placeOrder.
+            if (resultCode == CommandResultCode.RISK_INVALID_RESERVE_BID_PRICE
+                    || resultCode == CommandResultCode.RISK_ASK_PRICE_LOWER_THAN_FEE) {
+                return resultCode;
             }
             return CommandResultCode.RISK_NSF;
         }

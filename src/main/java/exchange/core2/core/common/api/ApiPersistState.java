@@ -17,7 +17,11 @@ package exchange.core2.core.common.api;
 
 public final class ApiPersistState extends ApiCommand {
 
-    public long dumpId;
+    /**
+     * Snapshot id. Set to zero to let the exchange generate a unique nonzero id;
+     * the chosen id is written back to this field before the command is published.
+     */
+    public volatile long dumpId;
     public boolean seal;
 
     @Override
