@@ -19,7 +19,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.common.MatcherTradeEvent;
-import exchange.core2.core.common.OrderType;
 import exchange.core2.core.common.api.ApiCommand;
 import exchange.core2.core.common.api.ApiMoveOrder;
 import exchange.core2.core.common.api.ApiPlaceOrder;
@@ -57,7 +56,7 @@ import java.util.stream.IntStream;
 
 public class LatencyTestsModule {
 
-    private static final Logger log = LoggerFactory.getLogger(LatencyTestsModule.class);
+    static final Logger log = LoggerFactory.getLogger(LatencyTestsModule.class);
 
     private static final boolean WRITE_HDR_HISTOGRAMS = false;
 
@@ -397,8 +396,7 @@ public class LatencyTestsModule {
         final ExchangeTestContainer.TestDataFutures testDataFutures = ExchangeTestContainer.prepareTestDataAsync(testDataParameters, 1);
 
         final Map<Class<? extends ApiCommand>, Histogram> commandsClassLatencies = new HashMap<>();
-        final Histogram placeIocLatencies = new Histogram(Integer.MAX_VALUE, 2);
-        final Histogram placeGtcLatencies = new Histogram(Integer.MAX_VALUE, 2);
+        final PlaceOrderLatencies placeLatencies = new PlaceOrderLatencies();
         final Histogram moveOrderEvts0 = new Histogram(Integer.MAX_VALUE, 2);
         final Histogram moveOrderEvts1 = new Histogram(Integer.MAX_VALUE, 2);
         final Histogram moveOrderEvts2 = new Histogram(Integer.MAX_VALUE, 2);
@@ -481,11 +479,7 @@ public class LatencyTestsModule {
                         }
 
                         if (apiCommand instanceof ApiPlaceOrder) {
-                            if (((ApiPlaceOrder) apiCommand).orderType == OrderType.GTC) {
-                                placeGtcLatencies.recordValue(minLatency);
-                            } else {
-                                placeIocLatencies.recordValue(minLatency);
-                            }
+                            placeLatencies.record(((ApiPlaceOrder) apiCommand).orderType, minLatency);
                         } else if (apiCommand instanceof ApiMoveOrder) {
                             if (matcherEventsNum == 0) {
                                 moveOrderEvts0.recordValue(minLatency);
@@ -500,8 +494,7 @@ public class LatencyTestsModule {
                     log.info("command independent latencies:");
                     reportAndReset("Theoretical", minLatenciesHdr);
                     commandsClassLatencies.forEach((cls, hdr) -> reportAndReset(cls.getSimpleName(), hdr));
-                    reportAndReset("Place GTC", placeGtcLatencies);
-                    reportAndReset("Place IOC", placeIocLatencies);
+                    placeLatencies.reportAndReset();
                     reportAndReset("Move 0  evt", moveOrderEvts0);
                     reportAndReset("Move 1  evt", moveOrderEvts1);
                     reportAndReset("Move 2+ evt", moveOrderEvts2);
@@ -534,7 +527,7 @@ public class LatencyTestsModule {
         }
     }
 
-    private static void reportAndReset(String label, Histogram histogram) {
+    static void reportAndReset(String label, Histogram histogram) {
         log.info("  {} {}", label, LatencyTools.createLatencyReportFast(histogram));
         histogram.reset();
     }
