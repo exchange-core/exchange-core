@@ -61,5 +61,8 @@ class PlaceOrderLatenciesTest {
         assertEquals(0, latencies.gtc.getTotalCount());
         assertEquals(0, latencies.ioc.getTotalCount());
         assertEquals(0, latencies.fokBudget.getTotalCount());
+        assertEquals(0, latencies.gtc.getMaxValue());
+        assertEquals(0, latencies.ioc.getMaxValue());
+        assertEquals(0, latencies.fokBudget.getMaxValue());
     }
 }
