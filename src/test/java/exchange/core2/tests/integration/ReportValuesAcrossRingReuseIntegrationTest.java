@@ -27,9 +27,9 @@ import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.tests.util.ExchangeTestContainer;
 import org.junit.jupiter.api.DynamicTest;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.TestFactory;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -40,6 +40,7 @@ import static exchange.core2.tests.util.TestConstants.CURRENECY_USD;
 import static exchange.core2.tests.util.TestConstants.UID_1;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /**
  * A client can queue many writes and reports before it reads any future. Each report must keep the values of the
@@ -50,10 +51,11 @@ class ReportValuesAcrossRingReuseIntegrationTest {
     private static final int ITERATIONS = 64;
 
     @TestFactory
-    @Timeout(30)
     Stream<DynamicTest> queuedReportsKeepTheirOwnValues() {
         return Arrays.stream(PipelineType.values())
-                .map(type -> DynamicTest.dynamicTest(type.name(), () -> queuedReportsKeepTheirOwnValues(type)));
+                .map(type -> DynamicTest.dynamicTest(type.name(), () ->
+                        assertTimeoutPreemptively(Duration.ofSeconds(30),
+                                () -> queuedReportsKeepTheirOwnValues(type))));
     }
 
     private static void queuedReportsKeepTheirOwnValues(final PipelineType pipelineType) throws Exception {
