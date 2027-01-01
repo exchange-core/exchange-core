@@ -646,20 +646,36 @@ public final class ExchangeTestContainer implements AutoCloseable {
         }
     }
 
+    /**
+     * Converts a measured run to millions of commands per second.
+     *
+     * @param commands     number of commands processed
+     * @param elapsedNanos elapsed time from {@link System#nanoTime()}
+     * @return throughput, millions of commands per second
+     * @throws IllegalStateException if the elapsed time is not positive, so that no infinite or negative reading
+     *                               can enter an average
+     */
+    static float toMtps(final long commands, final long elapsedNanos) {
+        if (elapsedNanos <= 0) {
+            throw new IllegalStateException("Cannot compute throughput of " + commands + " commands over "
+                    + elapsedNanos + " ns: the measured duration must be positive");
+        }
+        // commands per 1000 ns is millions of commands per second
+        return (float) (commands * 1000.0 / elapsedNanos);
+    }
+
     public float executeTestingThreadPerfMtps(final Callable<Integer> test) {
         return executeTestingThread(() -> {
-            final long tStart = System.currentTimeMillis();
+            final long tStart = System.nanoTime();
             final int numMessages = test.call();
-            final long tDuration = System.currentTimeMillis() - tStart;
-            return numMessages / (float) tDuration / 1000.0f;
+            return toMtps(numMessages, System.nanoTime() - tStart);
         });
     }
 
     public float benchmarkMtps(final List<ApiCommand> apiCommandsBenchmark) {
-        final long tStart = System.currentTimeMillis();
+        final long tStart = System.nanoTime();
         getApi().submitCommandsSync(apiCommandsBenchmark);
-        final long tDuration = System.currentTimeMillis() - tStart;
-        return apiCommandsBenchmark.size() / (float) tDuration / 1000.0f;
+        return toMtps(apiCommandsBenchmark.size(), System.nanoTime() - tStart);
     }
 
     /**
@@ -680,13 +696,12 @@ public final class ExchangeTestContainer implements AutoCloseable {
         }
         final long[] encoded = encodedBenchmark;
         final ExchangeApi exchangeApi = getApi();
-        final long tStart = System.currentTimeMillis();
+        final long tStart = System.nanoTime();
         for (int i = 0; i < orders; i += batch) {
             exchangeApi.submitEncodedOrders(encoded, i * OrderCommandFrame.PAYLOAD_LONGS, Math.min(batch, orders - i));
         }
         exchangeApi.submitCommandAsync(apiCommandsBenchmark.getLast()).join();
-        final long tDuration = System.currentTimeMillis() - tStart;
-        return apiCommandsBenchmark.size() / (float) tDuration / 1000.0f;
+        return toMtps(apiCommandsBenchmark.size(), System.nanoTime() - tStart);
     }
 
     @Override
