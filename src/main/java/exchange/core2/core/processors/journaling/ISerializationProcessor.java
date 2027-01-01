@@ -115,6 +115,19 @@ public interface ISerializationProcessor {
     boolean checkSnapshotExists(long snapshotId, SerializedModuleType type, int instanceId);
 
     /**
+     * Generate a unique snapshot id when the caller omits one.
+     */
+    default long generateSnapshotId() {
+        throw new UnsupportedOperationException("Snapshot id generation is not supported by " + getClass().getSimpleName());
+    }
+
+    /**
+     * Record an explicit snapshot id so later generated ids stay unique.
+     */
+    default void registerSnapshotId(long snapshotId) {
+    }
+
+    /**
      * Resolve the snapshot id used for loading. Explicit configurations return
      * the configured id; automatic discovery returns the selected snapshot.
      */

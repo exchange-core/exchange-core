@@ -53,6 +53,36 @@ public abstract class ITExchangeCoreIntegration {
 
     @Test
     @Timeout(5)
+    public void shouldIndexOrdersBySymbolAndId() throws Exception {
+        try (final ExchangeTestContainer container = ExchangeTestContainer.create(getPerformanceConfiguration())) {
+            container.addSymbol(SYMBOLSPEC_ETH_XBT);
+            container.addSymbol(SYMBOLSPECFEE_XBT_LTC);
+            container.initBasicUser(UID_1);
+
+            final var orderId = orderIdOf(1);
+            container.submitCommandSync(ApiPlaceOrder.builder()
+                    .symbol(SYMBOL_EXCHANGE).uid(UID_1).orderId(orderId)
+                    .price(100).size(1).action(ASK).orderType(GTC).build(), CHECK_SUCCESS);
+            final var first = container.getUserProfile(UID_1);
+            assertEquals(100L, first.fetchIndexedOrders().get(orderId).getPrice());
+
+            container.submitCommandSync(ApiPlaceOrder.builder()
+                    .symbol(SYMBOL_EXCHANGE_FEE).uid(UID_1).orderId(orderId)
+                    .price(200).size(1).action(ASK).orderType(GTC).build(), CHECK_SUCCESS);
+
+            final var report = container.getUserProfile(UID_1);
+            assertEquals(2, report.getOrders().size());
+            assertThrows(IllegalStateException.class, report::fetchIndexedOrders);
+
+            final var indexed = report.fetchIndexedOrdersBySymbol();
+            assertEquals(2, indexed.size());
+            assertEquals(100L, indexed.get(SYMBOL_EXCHANGE).get(orderId).getPrice());
+            assertEquals(200L, indexed.get(SYMBOL_EXCHANGE_FEE).get(orderId).getPrice());
+        }
+    }
+
+    @Test
+    @Timeout(5)
     public void basicFullCycleTestMargin() {
         basicFullCycleTest(SYMBOLSPEC_EUR_USD);
     }

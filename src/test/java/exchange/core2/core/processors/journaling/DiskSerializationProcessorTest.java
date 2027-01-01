@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -53,6 +54,80 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class DiskSerializationProcessorTest {
+
+
+    @Test
+    void generatedSnapshotIdsIncreaseAcrossRestartsAndAvoidExplicitIds(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "generated";
+        Files.writeString(journalDirectory.resolve(exchangeId + "_snapshot_5_ME0.ecs"), "");
+        Files.writeString(journalDirectory.resolve(exchangeId + "_snapshot_5_RE0.ecs"), "");
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                "0 seq=1 timestampNs=1 snapshotId=5 type=RE instance=0 journalSeq=50\n");
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.cleanStartJournaling(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(6L, processor.generateSnapshotId());
+        assertEquals(7L, processor.generateSnapshotId());
+        processor.registerSnapshotId(20L);
+        assertEquals(21L, processor.generateSnapshotId());
+
+        Files.writeString(journalDirectory.resolve(exchangeId + "_snapshot_20_ME0.ecs"), "");
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                "0 seq=2 timestampNs=2 snapshotId=20 type=RE instance=0 journalSeq=60\n",
+                StandardOpenOption.APPEND);
+        final var restarted = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(21L, restarted.generateSnapshotId());
+    }
+
+    @Test
+    void generatedIdSkipsAnOrphanJournal(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        Files.createFile(journalDirectory.resolve("generated_journal_1_0001.ecj"));
+        final var cfg = InitialStateConfiguration.cleanStartJournaling("generated");
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(2L, processor.generateSnapshotId());
+    }
+
+    @Test
+    void generatedIdFailsClearlyWhenScanIsIncomplete(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "unreadable";
+        Files.createDirectory(journalDirectory.resolve(exchangeId + ".eca"));
+        final var cfg = InitialStateConfiguration.cleanStartJournaling(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        final var ex = assertThrows(IllegalStateException.class, processor::generateSnapshotId);
+        assertTrue(ex.getMessage().contains("unreadable.eca") && ex.getMessage().contains("explicit nonzero dumpId"),
+                ex.getMessage());
+        processor.registerSnapshotId(10L);
+        final var stillFailing = assertThrows(IllegalStateException.class, processor::generateSnapshotId);
+        assertTrue(stillFailing.getMessage().contains("explicit nonzero dumpId"), stillFailing.getMessage());
+    }
+
+    @Test
+    void lateDirectoryReadFailureDisablesAutomaticIds(@TempDir Path journalDirectory) {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var cfg = InitialStateConfiguration.cleanStartJournaling("scan");
+        final var listing = Stream.concat(
+                Stream.of(journalDirectory.resolve("scan_journal_7_0001.ecj")),
+                Stream.<Path>generate(() -> {
+                    throw new UncheckedIOException(new IOException("simulated read failure"));
+                }));
+
+        final DiskSerializationProcessor processor;
+        try (var files = org.mockito.Mockito.mockStatic(Files.class, call -> {
+            if (call.getMethod().getName().equals("list") && journalDirectory.equals(call.getArgument(0))) {
+                return listing;
+            }
+            return call.callRealMethod();
+        })) {
+            processor = createProcessor(journalDirectory, cfg, compressor);
+        }
+
+        processor.registerSnapshotId(10L);
+        final var ex = assertThrows(IllegalStateException.class, processor::generateSnapshotId);
+        assertTrue(ex.getMessage().contains("simulated read failure"), ex.getMessage());
+    }
 
 
     @Test

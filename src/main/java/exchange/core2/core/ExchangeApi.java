@@ -48,10 +48,12 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 
 public final class ExchangeApi {
@@ -60,6 +62,9 @@ public final class ExchangeApi {
 
     private final ICommandPublisher publisher;
     private final LZ4Compressor lz4Compressor;
+    private final AtomicLong localNextSnapshotId = new AtomicLong(1);
+    private LongSupplier snapshotIdGenerator = this::nextLocalSnapshotId;
+    private LongConsumer snapshotIdObserver = this::observeLocalSnapshotId;
 
     // promises cache (TODO can be changed to queue)
     private final ConcurrentHashMap<Long, PromiseEntry> promises = new ConcurrentHashMap<>();
@@ -87,6 +92,21 @@ public final class ExchangeApi {
     public ExchangeApi(final ICommandPublisher publisher, final LZ4Compressor lz4Compressor) {
         this.publisher = Objects.requireNonNull(publisher, "publisher");
         this.lz4Compressor = Objects.requireNonNull(lz4Compressor, "lz4Compressor");
+    }
+
+    void configureSnapshotIdGenerator(final LongSupplier generator, final LongConsumer observer) {
+        this.snapshotIdGenerator = Objects.requireNonNull(generator, "generator");
+        this.snapshotIdObserver = Objects.requireNonNull(observer, "observer");
+    }
+
+    private long nextLocalSnapshotId() {
+        return localNextSnapshotId.getAndIncrement();
+    }
+
+    private void observeLocalSnapshotId(final long snapshotId) {
+        if (snapshotId > 0) {
+            localNextSnapshotId.updateAndGet(current -> Math.max(current, snapshotId + 1));
+        }
     }
 
     public void processResult(final long seq, final OrderCommand cmd) {
@@ -511,21 +531,44 @@ public final class ExchangeApi {
     private void publishPersistCmd(final ApiPersistState api,
                                    final LongLongConsumer seqConsumer) {
 
-        publisher.publishBatch(
-                2,
-                (cmd, seq, idx) -> {
-                    // idx 0: ignored by risk handlers, processed by matching engine
-                    // idx 1: sequential command makes risk handler create snapshot
-                    cmd.command = idx == 0 ? OrderCommandType.PERSIST_STATE_MATCHING : OrderCommandType.PERSIST_STATE_RISK;
-                    cmd.orderIdLo = api.dumpId;
-                    cmd.symbol = -1;
-                    cmd.uidHi = 0;
-                    cmd.uidLo = 0;
-                    cmd.price = 0;
-                    cmd.timestamp = 0L;
-                    cmd.resultCode = CommandResultCode.NEW;
-                },
-                seqConsumer);
+        final long previousDumpId = api.dumpId;
+        final boolean generated = previousDumpId == 0;
+        long chosenDumpId = previousDumpId;
+        if (generated) {
+            try {
+                chosenDumpId = snapshotIdGenerator.getAsLong();
+            } catch (UnsupportedOperationException ex) {
+                chosenDumpId = nextLocalSnapshotId();
+            }
+        }
+        final long dumpId = chosenDumpId;
+        observeLocalSnapshotId(dumpId);
+        snapshotIdObserver.accept(dumpId);
+        if (generated) {
+            api.dumpId = dumpId;
+        }
+        try {
+            publisher.publishBatch(
+                    2,
+                    (cmd, seq, idx) -> {
+                        // idx 0: ignored by risk handlers, processed by matching engine
+                        // idx 1: sequential command makes risk handler create snapshot
+                        cmd.command = idx == 0 ? OrderCommandType.PERSIST_STATE_MATCHING : OrderCommandType.PERSIST_STATE_RISK;
+                        cmd.orderIdLo = dumpId;
+                        cmd.symbol = -1;
+                        cmd.uidHi = 0;
+                        cmd.uidLo = 0;
+                        cmd.price = 0;
+                        cmd.timestamp = 0L;
+                        cmd.resultCode = CommandResultCode.NEW;
+                    },
+                    seqConsumer);
+        } catch (RuntimeException ex) {
+            if (generated) {
+                api.dumpId = previousDumpId;
+            }
+            throw ex;
+        }
     }
 
 
