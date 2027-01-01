@@ -582,6 +582,9 @@ public final class OrderBookDirectImpl implements IOrderBook {
             return CommandResultCode.MATCHING_UNKNOWN_ORDER_ID;
         }
 
+        // fill action fields (for events handling and validation failures)
+        cmd.copySettlementFields(orderToMove);
+
         if (IOrder.isExpired(orderToMove.expireAt, cmd.timestamp)) {
             // an expired order can not trade again: cancel it
             orderIdIndex.remove(cmd.orderIdHi, cmd.orderIdLo);
@@ -590,7 +593,6 @@ public final class OrderBookDirectImpl implements IOrderBook {
             if (freeBucket != null) {
                 objectsPool.put(ObjectsPool.DIRECT_BUCKET, freeBucket);
             }
-            cmd.copySettlementFields(orderToMove);
             cmd.matcherEvent = eventsHelper.sendReduceEvent(orderToMove, orderToMove.size - orderToMove.filled, true);
             return CommandResultCode.MATCHING_ORDER_EXPIRED;
         }
@@ -609,8 +611,6 @@ public final class OrderBookDirectImpl implements IOrderBook {
         // update timestamp
         orderToMove.timestamp = cmd.timestamp;
 
-        // Use the resting order's hold price for a possible STP rejection.
-        cmd.copySettlementFields(orderToMove);
         cmd.matcherEvent = null;
 
         // try match with new price as a taker order

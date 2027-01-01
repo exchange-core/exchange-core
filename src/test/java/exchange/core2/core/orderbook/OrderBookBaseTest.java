@@ -22,8 +22,11 @@ import exchange.core2.tests.util.TestConstants;
 import net.openhft.chronicle.bytes.Bytes;
 import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.OrderAction;
+import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.config.OrdersProcessingConfiguration;
+import exchange.core2.core.utils.CoreArithmeticUtils;
 import exchange.core2.core.common.L2MarketData;
+import exchange.core2.core.common.Order;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.cmd.CommandResultCode;
@@ -38,17 +41,19 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static exchange.core2.core.common.OrderAction.ASK;
 import static exchange.core2.core.common.OrderAction.BID;
 import static exchange.core2.core.common.OrderType.*;
 import static exchange.core2.core.common.cmd.CommandResultCode.*;
+import static exchange.core2.tests.util.TestConstants.orderIdOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * TODO tests where IOC order is not fully matched because of limit price (similar to GTC tests)
  * TODO test reserve price validation for BID orders in exchange mode
  */
 public abstract class OrderBookBaseTest {
@@ -157,6 +162,36 @@ public abstract class OrderBookBaseTest {
         orderBook.validateInternalState();
     }
 
+
+    @Test
+    public void userOrderReportKeepsOrderIdOrdering() {
+        clearOrderBook();
+        for (long id : List.of(91L, 0L, Long.MAX_VALUE, 7L)) {
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(id), UID_1, INITIAL_PRICE, 0L, 1L, ASK), SUCCESS);
+        }
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2L), UID_2, INITIAL_PRICE, 0L, 1L, ASK), SUCCESS);
+        // the report lists orders in UUID order
+        assertEquals(Stream.of(91L, 0L, Long.MAX_VALUE, 7L).map(TestConstants::orderIdOf).sorted().toList(),
+                orderBook.findUserOrders(UID_1).stream().map(Order::getOrderId).toList());
+    }
+
+    @Test
+    public void userOrderReportKeepsBidOrderIdOrderingAndPriority() {
+        clearOrderBook();
+        for (long id : List.of(91L, 0L, Long.MAX_VALUE, 7L)) {
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(id), UID_1, INITIAL_PRICE, INITIAL_PRICE + 10L, 1L, BID), SUCCESS);
+        }
+        // the report lists bids in UUID order, as it does for asks
+        assertEquals(Stream.of(91L, 0L, Long.MAX_VALUE, 7L).map(TestConstants::orderIdOf).sorted().toList(),
+                orderBook.findUserOrders(UID_1).stream().map(Order::getOrderId).toList());
+
+        // the first bid placed is still the first to trade at that price
+        OrderCommand cmd = OrderCommand.newOrder(IOC, TestConstants.orderIdOf(123L), UID_2, INITIAL_PRICE, 0L, 1L, ASK);
+        processAndValidate(cmd, SUCCESS);
+        List<MatcherTradeEvent> events = cmd.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventTrade(events.get(0), 91L, INITIAL_PRICE, 1L);
+    }
 
     @Test
     public void shouldInitializeWithoutErrors() {
@@ -440,6 +475,71 @@ public abstract class OrderBookBaseTest {
         assertThat(events.size(), is(0));
     }
 
+    @Test
+    public void shouldMoveSamePriceToBackAndValidateZeroPrice() {
+        clearOrderBook();
+
+        final long price = 100L;
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(4001L), UID_1, price, 0L, 1L, ASK), SUCCESS);
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(4002L), UID_1, price, 0L, 1L, ASK), SUCCESS);
+
+        // moving to the same price removes and reinserts the order, so it loses FIFO priority
+        processAndValidate(OrderCommand.update(TestConstants.orderIdOf(4001L), UID_1, price), SUCCESS);
+
+        final OrderCommand iocBid = OrderCommand.newOrder(IOC, TestConstants.orderIdOf(4003L), UID_2, price, MAX_PRICE, 1L, BID);
+        processAndValidate(iocBid, SUCCESS);
+        final List<MatcherTradeEvent> events = iocBid.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventTrade(events.get(0), 4002L, price, 1L);
+        assertNotNull(orderById(4001L));
+        assertNull(orderById(4002L));
+
+        // a zero price is validated and acted on, not treated as "keep the current price"
+        final CoreSymbolSpecification spec = getCoreSymbolSpec();
+        final IOrder remainingAsk = orderById(4001L);
+        final boolean feeRejectsZeroAsk = spec.type == SymbolType.CURRENCY_EXCHANGE_PAIR
+                && CoreArithmeticUtils.bidHoldFee(remainingAsk.getOrderTakerFee(), remainingAsk.getOrderMakerFee(), spec) > 0L;
+
+        final OrderCommand zeroMove = OrderCommand.update(TestConstants.orderIdOf(4001L), UID_1, 0L);
+        processAndValidate(zeroMove, feeRejectsZeroAsk ? RISK_ASK_PRICE_LOWER_THAN_FEE : SUCCESS);
+        assertThat(zeroMove.extractEvents().size(), is(0));
+
+        final L2MarketData snapshot = orderBook.getL2MarketDataSnapshot(10);
+        assertThat(snapshot.askSize, is(1));
+        assertThat(snapshot.askVolumes[0], is(1L));
+        if (feeRejectsZeroAsk) {
+            assertThat(orderById(4001L).getPrice(), is(price));
+            assertThat(snapshot.askPrices[0], is(price));
+        } else {
+            assertThat(orderById(4001L).getPrice(), is(0L));
+            assertThat(snapshot.askPrices[0], is(0L));
+        }
+    }
+
+    @Test
+    public void shouldPreserveSettlementFieldsWhenMoveRejectedByReservePrice() {
+        assumeTrue(getCoreSymbolSpec().type == SymbolType.CURRENCY_EXCHANGE_PAIR,
+                "reserve price validation applies to exchange symbols");
+
+        clearOrderBook();
+        final OrderCommand bid = OrderCommand.newOrder(GTC, TestConstants.orderIdOf(1L), UID_1, 100L, 110L, 1L, BID);
+        bid.orderTakerFee = 7L;
+        bid.orderMakerFee = 3L;
+        processAndValidate(bid, SUCCESS);
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2L), UID_2, 111L, 0L, 1L, ASK), SUCCESS);
+
+        final L2MarketData before = orderBook.getL2MarketDataSnapshot();
+        final OrderCommand move = OrderCommand.update(TestConstants.orderIdOf(1L), UID_1, 111L);
+        processAndValidate(move, MATCHING_MOVE_FAILED_PRICE_OVER_RISK_LIMIT);
+
+        assertNull(move.matcherEvent);
+        assertEquals(before, orderBook.getL2MarketDataSnapshot());
+        assertEquals(BID, move.action);
+        assertEquals(110L, move.reserveBidPrice);
+        assertEquals(7L, move.orderTakerFee);
+        assertEquals(3L, move.orderMakerFee);
+    }
+
     // ------------------------ MATCHING TESTS -----------------------
 
     @Test
@@ -541,6 +641,31 @@ public abstract class OrderBookBaseTest {
 
         // 6 trades generated, first comes rejection with size=25 left unmatched
         checkEventRejection(events.get(0), 25L, 400000L, MAX_PRICE + 1);
+    }
+
+    @Test
+    public void shouldMatchIocOrderPartialUntilLimitPrice() {
+        for (var side : OrderAction.values()) {
+            clearOrderBook();
+            var makerSide = side.opposite();
+            var nextPrice = side == BID ? 101 : 99;
+            processAndValidate(OrderCommand.newOrder(GTC, orderIdOf(1), UID_1, 100, 110, 2, makerSide), SUCCESS);
+            processAndValidate(OrderCommand.newOrder(GTC, orderIdOf(2), UID_1, nextPrice, 110, 3, makerSide), SUCCESS);
+
+            var ioc = OrderCommand.newOrder(IOC, orderIdOf(3), UID_2, 100, 110, 4, side);
+            processAndValidate(ioc, SUCCESS);
+
+            var events = ioc.extractEvents();
+            assertEquals(2, events.size());
+            checkEventRejection(events.get(0), 2, 100, 110L);
+            checkEventTrade(events.get(1), 1, 100, 2);
+            assertFalse(events.get(1).activeOrderCompleted);
+            assertTrue(events.get(1).matchedOrderCompleted);
+            assertNull(orderBook.getOrderById(orderIdOf(1)));
+            assertNull(orderBook.getOrderById(orderIdOf(3)));
+            assertEquals(0L, orderBook.getOrderById(orderIdOf(2)).getFilled());
+            assertEquals(3L, orderBook.getTotalOrdersVolume(makerSide));
+        }
     }
 
     // ---------------------- FOK BUDGET ORDERS ---------------------------

@@ -285,7 +285,10 @@ released) or when its owner moves it (result `MATCHING_ORDER_EXPIRED`). Until th
 and its owner can still cancel or reduce it. FOK checks do not count expired orders.
 
 ```java
-// the client picks order ids; any UUID works, a duplicate of a resting order is rejected
+// the client picks order ids; any UUID works.
+// A duplicate id is checked only when a GTC order is about to rest, after matching:
+// a second GTC with a resting order's id can still trade, only the unfilled remainder is rejected
+// (nothing is rejected if it fills completely). Resending an order is therefore not idempotent.
 UUID order1 = UUID.randomUUID();
 UUID order2 = UUID.randomUUID();
 
@@ -362,6 +365,7 @@ System.out.println("LTC fees collected: " + totalsReport.get().getFees().get(cur
 
 With `SerializationConfiguration.DISK_JOURNALING`, schedule snapshots in your application.
 Submit `ApiPersistState.builder().dumpId(snapshotId).build()` with a unique, nonzero ID and check for `CommandResultCode.SUCCESS`.
+When `dumpId` is omitted (zero), the exchange generates a unique nonzero ID, starting after the highest ID found in the exchange's snapshot files, journal partitions and main log, and writes the chosen ID back to the `ApiPersistState` instance before publishing the command. If that metadata cannot be read completely, automatic generation fails with a clear error; an explicit nonzero `dumpId` still works.
 
 The journal writes batches to disk. A command result can arrive while the command is still in the journal buffer,
 so an abrupt stop can lose buffered commands, including commands that returned `SUCCESS`. A normal
@@ -373,6 +377,11 @@ To recover, use the same exchange ID and storage directory. Set `initStateCfg` t
 `InitialStateConfiguration.lastKnownStateFromJournal(exchangeId, snapshotId, baseSeq)` to restore that snapshot and replay its journal.
 For `baseSeq`, use `journalSeq` from the `RE` entry for that snapshot in `<exchangeId>.eca`.
 For older entries that only have `seq`, add the previous run's configured base sequence (zero on a clean start) to `seq`.
+
+Alternatively, `InitialStateConfiguration.lastKnownStateFromJournal(exchangeId)` discovers the latest complete snapshot and its base sequence automatically and replays that snapshot's journal.
+A snapshot is complete only when every configured risk engine and matching engine has stored its part: all snapshot files and main-log entries exist for the configured instances.
+Incomplete snapshots are skipped. Complete snapshots are ranked by the `journalSeq` of their `RE` entries in `<exchangeId>.eca`, not by snapshot ID, because IDs only need to be unique and nonzero; if the log cannot establish which snapshot is latest, recovery fails with a clear error. The chosen snapshot's base sequence comes from its `RE` entry; a snapshot whose `RE` entry has no `journalSeq` fails with a clear error instead of guessing.
+Automatic recovery also fails clearly when no complete snapshot exists or when the main log is missing. A damaged last line in the main log (for example, a line cut by a crash) is ignored.
 
 To rebuild the state as of an earlier time, set `journalTimestampNs` on the configuration to that exchange time and
 use `SerializationConfiguration.DISK_SNAPSHOT_ONLY`. Commands up to and including that time are replayed. Building

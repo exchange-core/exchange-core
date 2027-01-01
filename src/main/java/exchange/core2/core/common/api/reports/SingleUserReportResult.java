@@ -66,10 +66,29 @@ public final class SingleUserReportResult implements ReportResult {
         return new SingleUserReportResult(uid, null, null, null, null, QueryExecutionStatus.USER_NOT_FOUND);
     }
 
+    /**
+     * Index open orders by UUID across all symbols.
+     * Use {@link #fetchIndexedOrdersBySymbol()} when IDs are unique only within a symbol.
+     *
+     * @throws IllegalStateException if more than one open order has the same UUID
+     */
     public Map<UUID, Order> fetchIndexedOrders() {
         return orders.stream()
                 .flatMap(Collection::stream)
                 .collect(Collectors.toMap(Order::getOrderId, ord -> ord));
+    }
+
+    /**
+     * Index open orders first by symbol, then by order UUID. Different books can
+     * accept the same UUID, so each symbol gets its own index.
+     */
+    public IntObjectHashMap<Map<UUID, Order>> fetchIndexedOrdersBySymbol() {
+        final IntObjectHashMap<Map<UUID, Order>> indexed = new IntObjectHashMap<>();
+        if (orders != null) {
+            orders.forEachKeyValue((symbol, symbolOrders) -> indexed.put(symbol,
+                    symbolOrders.stream().collect(Collectors.toMap(Order::getOrderId, order -> order))));
+        }
+        return indexed;
     }
 
     private SingleUserReportResult(final BytesIn bytesIn) {
@@ -205,6 +224,35 @@ public final class SingleUserReportResult implements ReportResult {
             this.profit = profit;
             this.pendingSellSize = pendingSellSize;
             this.pendingBuySize = pendingBuySize;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            return o instanceof Position other
+                    && this.quoteCurrency == other.quoteCurrency
+                    && this.direction == other.direction
+                    && this.openVolume == other.openVolume
+                    && this.openPriceSum == other.openPriceSum
+                    && this.profit == other.profit
+                    && this.pendingSellSize == other.pendingSellSize
+                    && this.pendingBuySize == other.pendingBuySize;
+        }
+
+        @Override
+        public int hashCode() {
+            final int prime = 59;
+            int result = 1;
+            result = result * prime + this.quoteCurrency;
+            result = result * prime + (this.direction == null ? 43 : this.direction.hashCode());
+            result = result * prime + Long.hashCode(this.openVolume);
+            result = result * prime + Long.hashCode(this.openPriceSum);
+            result = result * prime + Long.hashCode(this.profit);
+            result = result * prime + Long.hashCode(this.pendingSellSize);
+            result = result * prime + Long.hashCode(this.pendingBuySize);
+            return result;
         }
 
         public int getQuoteCurrency() {

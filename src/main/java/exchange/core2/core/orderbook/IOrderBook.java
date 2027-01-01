@@ -70,13 +70,34 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
     CommandResultCode reduceOrder(OrderCommand cmd);
 
     /**
-     * Move order
+     * Move an existing order to a new price.
      * <p>
-     * newPrice - new price (if 0 or same - order will not moved)
-     * fills cmd.action  with original original order action
+     * The order is looked up by id and owner and checked for expiration first. An expired order is removed and
+     * {@code MATCHING_ORDER_EXPIRED} is returned. For {@code CURRENCY_EXCHANGE_PAIR} symbols the new price is then
+     * validated by {@link #validateMovePrice(CoreSymbolSpecification, IOrder, long)}:
+     * <ul>
+     *   <li>a negative price is rejected with {@code INVALID_PRICE_STEP};</li>
+     *   <li>a bid price above the order's {@code reserveBidPrice} is rejected with
+     *       {@code MATCHING_MOVE_FAILED_PRICE_OVER_RISK_LIMIT};</li>
+     *   <li>an ask whose {@code price * quoteScaleK} is below the order's hold fee (the larger of its taker and
+     *       maker fees) is rejected with {@code RISK_ASK_PRICE_LOWER_THAN_FEE}. In particular, a zero-price ask is
+     *       rejected on an exchange symbol with positive fees, while zero fees allow it.</li>
+     * </ul>
+     * For non-exchange symbols ({@code FUTURES_CONTRACT}, {@code OPTION}) the price check always succeeds.
+     * <p>
+     * A zero or unchanged price is not a no-op. After price validation, the order is removed from its current level,
+     * its price and timestamp are updated, and it is matched immediately as a taker at the new price (including
+     * self-trade protection). A fully filled or rejected order is removed from the book; any remaining quantity is
+     * inserted at the new price. Because insertion goes to the back of that price level, even a move to the same
+     * price loses FIFO priority behind the existing orders there. A move to zero price, where accepted, similarly
+     * matches and rests at price zero.
+     * <p>
+     * fills cmd.action with original order action
      *
      * @param cmd - order command
-     * @return MATCHING_UNKNOWN_ORDER_ID if order was not found, otherwise SUCCESS
+     * @return MATCHING_UNKNOWN_ORDER_ID if order was not found or belongs to another user,
+     *         MATCHING_ORDER_EXPIRED if the order was expired (it is removed),
+     *         a {@link #validateMovePrice} rejection code on exchange symbols, otherwise SUCCESS
      */
     CommandResultCode moveOrder(OrderCommand cmd);
 
@@ -106,6 +127,8 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
      * Slow, because order book do not maintain uid-to-order index.<p>
      * Produces garbage.<p>
      * Orders must be processed before doing any other mutable call.<p>
+     *
+     * Orders are returned in order id (UUID) order.<p>
      *
      * @param uidHi user UUID, most significant bits
      * @param uidLo user UUID, least significant bits
