@@ -23,6 +23,7 @@ import com.lmax.disruptor.dsl.EventHandlerGroup;
 import com.lmax.disruptor.dsl.ProducerType;
 import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.common.CoreWaitStrategy;
+import exchange.core2.core.common.L2MarketDataDelta;
 import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
@@ -102,8 +103,14 @@ public final class DisruptorExchangePipeline implements IExchangePipeline {
 
         disruptor.setDefaultExceptionHandler(exceptionHandler);
 
+        final L2MarketDataDelta[] deltaBuffers = perfCfg.isSendL2Deltas()
+                ? createDeltaBuffers(ringBuffer.getBufferSize()) : null;
+        final int slotMask = ringBuffer.getBufferSize() - 1;
         final EventHandler<OrderCommand>[] matchingEngineHandlers = matchingEngines.stream()
-                .map(mer -> (EventHandler<OrderCommand>) (cmd, seq, eob) -> mer.processOrder(seq, cmd))
+                .map(mer -> deltaBuffers == null
+                        ? (EventHandler<OrderCommand>) (cmd, seq, eob) -> mer.processOrder(seq, cmd)
+                        : (EventHandler<OrderCommand>) (cmd, seq, eob) ->
+                                mer.processOrder(seq, cmd, deltaBuffers[(int) seq & slotMask]))
                 .toArray(DisruptorExchangePipeline::newEventHandlersArray);
 
         final int riskEnginesNum = riskEngines.size();
@@ -155,16 +162,30 @@ public final class DisruptorExchangePipeline implements IExchangePipeline {
 
         mainHandlerGroup.handleEventsWith((source, seq, eob) -> {
             final OrderCommand cmd = resultsHandler.publicResponse(source);
-            resultsHandler.onEvent(cmd, seq, eob);
-            final ExchangeApi currentApi = this.api;
-            if (currentApi != null) {
-                currentApi.processResult(seq, cmd);
+            try {
+                resultsHandler.onEvent(cmd, seq, eob);
+                final ExchangeApi currentApi = this.api;
+                if (currentApi != null) {
+                    currentApi.processResult(seq, cmd);
+                }
+                IExchangePipeline.releaseLargeResponse(cmd);
+            } finally {
+                if (source.marketDataDelta != null) {
+                    source.marketDataDelta.releaseOverflow();
+                    source.marketDataDelta = null;
+                }
             }
-            IExchangePipeline.releaseLargeResponse(cmd);
         });
 
         // attach slave processors to master processor
         IntStream.range(0, riskEnginesNum).forEach(i -> procR1.get(i).setSlaveProcessor(procR2.get(i)));
+    }
+
+    private static L2MarketDataDelta[] createDeltaBuffers(int ringSize) {
+        final L2MarketDataDelta.OverflowPool pool = new L2MarketDataDelta.OverflowPool();
+        final L2MarketDataDelta[] buffers = new L2MarketDataDelta[ringSize];
+        Arrays.setAll(buffers, index -> new L2MarketDataDelta(pool));
+        return buffers;
     }
 
     @Override

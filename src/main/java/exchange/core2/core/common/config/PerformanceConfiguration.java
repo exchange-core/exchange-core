@@ -77,6 +77,9 @@ public final class PerformanceConfiguration {
      */
     private final boolean sendL2ForEveryCmd;
 
+    /** Publish per-command L2 changes on the Disruptor pipelines. */
+    private final boolean sendL2Deltas;
+
     /*
      * Depth of Regular L2 updates.
      * Default is 8 (sufficient for Risk Processor because it does not check order book depth)
@@ -128,6 +131,7 @@ public final class PerformanceConfiguration {
                 ", msgsInGroupLimit=" + msgsInGroupLimit +
                 ", maxGroupDurationNs=" + maxGroupDurationNs +
                 ", sendL2ForEveryCmd=" + sendL2ForEveryCmd +
+                ", sendL2Deltas=" + sendL2Deltas +
                 ", l2RefreshDepth=" + l2RefreshDepth +
                 ", threadFactory=" + (threadFactory == null ? null : threadFactory.getClass().getSimpleName()) +
                 ", waitStrategy=" + waitStrategy +
@@ -335,18 +339,43 @@ public final class PerformanceConfiguration {
             PipelineType pipelineType,
             LongSupplier epochNanoClock,
             PublisherThreads publisherThreads) {
+        this(ringBufferSize, matchingEnginesNum, riskEnginesNum, msgsInGroupLimit, maxGroupDurationNs,
+                sendL2ForEveryCmd, l2RefreshDepth, threadFactory, waitStrategy, orderBookFactory,
+                binaryCommandsLz4CompressorFactory, pipelineType, epochNanoClock, publisherThreads, false);
+    }
+
+    private PerformanceConfiguration(
+            int ringBufferSize,
+            int matchingEnginesNum,
+            int riskEnginesNum,
+            int msgsInGroupLimit,
+            int maxGroupDurationNs,
+            boolean sendL2ForEveryCmd,
+            int l2RefreshDepth,
+            ThreadFactory threadFactory,
+            CoreWaitStrategy waitStrategy,
+            IOrderBook.OrderBookFactory orderBookFactory,
+            Supplier<LZ4Compressor> binaryCommandsLz4CompressorFactory,
+            PipelineType pipelineType,
+            LongSupplier epochNanoClock,
+            PublisherThreads publisherThreads,
+            boolean sendL2Deltas) {
         this.ringBufferSize = ringBufferSize;
         this.matchingEnginesNum = matchingEnginesNum;
         this.riskEnginesNum = riskEnginesNum;
         this.msgsInGroupLimit = msgsInGroupLimit;
         this.maxGroupDurationNs = maxGroupDurationNs;
         this.sendL2ForEveryCmd = sendL2ForEveryCmd;
+        this.sendL2Deltas = sendL2Deltas;
         this.l2RefreshDepth = l2RefreshDepth;
         this.threadFactory = threadFactory;
         this.waitStrategy = waitStrategy;
         this.orderBookFactory = orderBookFactory;
         this.binaryCommandsLz4CompressorFactory = binaryCommandsLz4CompressorFactory;
         this.pipelineType = pipelineType != null ? pipelineType : PipelineType.defaultFromSystemProperty();
+        if (sendL2Deltas && this.pipelineType == PipelineType.REVELATOR) {
+            throw new IllegalArgumentException("L2 deltas require a Disruptor pipeline");
+        }
         this.epochNanoClock = epochNanoClock;
         this.publisherThreads = publisherThreads != null ? publisherThreads : PublisherThreads.defaultFromSystemProperty();
     }
@@ -377,6 +406,10 @@ public final class PerformanceConfiguration {
 
     public boolean isSendL2ForEveryCmd() {
         return this.sendL2ForEveryCmd;
+    }
+
+    public boolean isSendL2Deltas() {
+        return sendL2Deltas;
     }
 
     public int getL2RefreshDepth() {
@@ -422,6 +455,7 @@ public final class PerformanceConfiguration {
         private int msgsInGroupLimit;
         private int maxGroupDurationNs;
         private boolean sendL2ForEveryCmd;
+        private boolean sendL2Deltas;
         private int l2RefreshDepth;
         private ThreadFactory threadFactory;
         private CoreWaitStrategy waitStrategy;
@@ -461,6 +495,11 @@ public final class PerformanceConfiguration {
 
         public PerformanceConfigurationBuilder sendL2ForEveryCmd(boolean sendL2ForEveryCmd) {
             this.sendL2ForEveryCmd = sendL2ForEveryCmd;
+            return this;
+        }
+
+        public PerformanceConfigurationBuilder sendL2Deltas(boolean sendL2Deltas) {
+            this.sendL2Deltas = sendL2Deltas;
             return this;
         }
 
@@ -527,7 +566,8 @@ public final class PerformanceConfiguration {
                     this.binaryCommandsLz4CompressorFactory,
                     this.pipelineType,
                     this.epochNanoClock,
-                    this.publisherThreads);
+                    this.publisherThreads,
+                    this.sendL2Deltas);
         }
 
         @Override
@@ -538,6 +578,7 @@ public final class PerformanceConfiguration {
                     + ", msgsInGroupLimit=" + this.msgsInGroupLimit
                     + ", maxGroupDurationNs=" + this.maxGroupDurationNs
                     + ", sendL2ForEveryCmd=" + this.sendL2ForEveryCmd
+                    + ", sendL2Deltas=" + this.sendL2Deltas
                     + ", l2RefreshDepth=" + this.l2RefreshDepth
                     + ", threadFactory=" + this.threadFactory
                     + ", waitStrategy=" + this.waitStrategy

@@ -17,6 +17,7 @@ package exchange.core2.core.processors;
 
 import exchange.core2.collections.objpool.ObjectsPool;
 import exchange.core2.core.common.CoreSymbolSpecification;
+import exchange.core2.core.common.L2MarketDataDelta;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.api.binary.BatchAddAccountsCommand;
@@ -177,6 +178,10 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
     }
 
     public void processOrder(long seq, OrderCommand cmd) {
+        processOrder(seq, cmd, null);
+    }
+
+    public void processOrder(long seq, OrderCommand cmd, L2MarketDataDelta deltaBuffer) {
 
         final OrderCommandType command = cmd.command;
 
@@ -187,7 +192,7 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
                 || command == OrderCommandType.ORDER_BOOK_REQUEST) {
             // process specific symbol group only
             if (symbolForThisHandler(cmd.symbol)) {
-                processMatchingCommand(seq, cmd);
+                processMatchingCommand(seq, cmd, deltaBuffer);
             }
         } else if (command == OrderCommandType.BINARY_DATA_QUERY || command == OrderCommandType.BINARY_DATA_COMMAND) {
 
@@ -305,14 +310,25 @@ public final class MatchingEngineRouter implements WriteBytesMarshallable {
         }
     }
 
-    private void processMatchingCommand(final long seq, final OrderCommand cmd) {
+    private void processMatchingCommand(final long seq, final OrderCommand cmd, final L2MarketDataDelta delta) {
 
         final IOrderBook orderBook = orderBooks.get(cmd.symbol);
         if (orderBook == null) {
             cmd.resultCode = CommandResultCode.MATCHING_INVALID_ORDER_BOOK_ID;
             return;
         }
-        cmd.resultCode = IOrderBook.processCommand(orderBook, cmd);
+        if (delta == null) {
+            cmd.resultCode = IOrderBook.processCommand(orderBook, cmd);
+        } else {
+            delta.resetRows();
+            cmd.marketDataDelta = delta;
+            cmd.resultCode = IOrderBook.processCommand(orderBook, cmd);
+            if (delta.isEmpty()) {
+                cmd.marketDataDelta = null;
+            } else {
+                delta.previousUpdateSeq = orderBook.advanceL2UpdateSeq(seq);
+            }
+        }
 
         final boolean order = cmd.command != OrderCommandType.ORDER_BOOK_REQUEST;
         final boolean success = cmd.resultCode == CommandResultCode.SUCCESS;

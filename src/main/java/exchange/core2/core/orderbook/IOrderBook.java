@@ -101,6 +101,14 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
      */
     CommandResultCode moveOrder(OrderCommand cmd);
 
+    /**
+     * Advances the instance-local L2 sequence after a command produced a delta and returns its predecessor.
+     * Implementations that record L2 changes must start at -1 when a book is created or loaded from a snapshot.
+     */
+    default long advanceL2UpdateSeq(long seq) {
+        throw new UnsupportedOperationException("Order book does not track L2 update sequences");
+    }
+
     // testing only ?
     int getOrdersNum(OrderAction action);
 

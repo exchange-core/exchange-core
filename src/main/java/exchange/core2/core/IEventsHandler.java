@@ -85,6 +85,10 @@ public interface IEventsHandler {
      */
     void orderBook(OrderBook orderBook);
 
+    /** Called for L2 changes after command and matching events and before any snapshot on the same command. */
+    default void orderBookDelta(OrderBookDelta delta) {
+    }
+
     class ApiCommandResult {
         public final ApiCommand command;
         public final CommandResultCode resultCode;
@@ -697,6 +701,77 @@ public interface IEventsHandler {
                     + ", orderId=" + this.getOrderId()
                     + ", uid=" + this.getUid()
                     + ", timestamp=" + this.getTimestamp() + ")";
+        }
+    }
+
+    /** Immutable L2 changes for one command. A row with zero orders removes that price level. */
+    final class OrderBookDelta {
+        public final int symbol;
+        public final long seq;
+        public final long timestamp;
+        /** See {@link exchange.core2.core.common.L2MarketDataDelta#previousUpdateSeq}. */
+        public final long previousUpdateSeq;
+        public final List<OrderBookRecord> asks;
+        public final List<OrderBookRecord> bids;
+
+        public OrderBookDelta(int symbol, long seq, long timestamp, long previousUpdateSeq,
+                              List<OrderBookRecord> asks, List<OrderBookRecord> bids) {
+            this.symbol = symbol;
+            this.seq = seq;
+            this.timestamp = timestamp;
+            this.previousUpdateSeq = previousUpdateSeq;
+            this.asks = List.copyOf(asks);
+            this.bids = List.copyOf(bids);
+        }
+
+        public int getSymbol() {
+            return this.symbol;
+        }
+
+        public long getSeq() {
+            return this.seq;
+        }
+
+        public long getTimestamp() {
+            return this.timestamp;
+        }
+
+        public long getPreviousUpdateSeq() {
+            return this.previousUpdateSeq;
+        }
+
+        public List<OrderBookRecord> getAsks() {
+            return this.asks;
+        }
+
+        public List<OrderBookRecord> getBids() {
+            return this.bids;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return this == o || o instanceof OrderBookDelta other
+                    && this.symbol == other.symbol
+                    && this.seq == other.seq
+                    && this.timestamp == other.timestamp
+                    && this.previousUpdateSeq == other.previousUpdateSeq
+                    && this.asks.equals(other.asks)
+                    && this.bids.equals(other.bids);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(symbol, seq, timestamp, previousUpdateSeq, asks, bids);
+        }
+
+        @Override
+        public String toString() {
+            return "IEventsHandler.OrderBookDelta(symbol=" + this.symbol
+                    + ", seq=" + this.seq
+                    + ", timestamp=" + this.timestamp
+                    + ", previousUpdateSeq=" + this.previousUpdateSeq
+                    + ", asks=" + this.asks
+                    + ", bids=" + this.bids + ")";
         }
     }
 

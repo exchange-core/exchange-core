@@ -18,6 +18,7 @@ package exchange.core2.core.orderbook;
 import exchange.core2.collections.objpool.ObjectsPool;
 import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.L2MarketData;
+import exchange.core2.core.common.L2MarketDataDelta;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.OrderAction;
@@ -27,6 +28,7 @@ import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.config.LoggingConfiguration;
 import exchange.core2.core.common.config.OrdersProcessingConfiguration;
 import exchange.core2.core.common.config.OrdersProcessingConfiguration.SelfTradeProtectionMode;
+import exchange.core2.tests.util.L2BookReconstruction;
 import exchange.core2.tests.util.TestConstants;
 import org.junit.jupiter.api.Test;
 
@@ -62,6 +64,46 @@ public class OrderBookNaiveDirectEquivalenceTest {
         run(SelfTradeProtectionMode.CANCEL_NEWEST);
     }
 
+    @Test
+    public void reconstructsExpiryAndKeepsLevelsWhoseVolumeWrapsToZero() {
+        final IOrderBook[] books = {
+                new OrderBookNaiveImpl(SPEC, LoggingConfiguration.DEFAULT),
+                new OrderBookDirectImpl(SPEC, ObjectsPool.createDefaultTestPool(),
+                        OrderBookEventsHelper.NON_POOLED_EVENTS_HELPER, LoggingConfiguration.DEFAULT)
+        };
+        final UUID maker = TestConstants.uidOf(1);
+        final UUID taker = TestConstants.uidOf(2);
+        final UUID expireByMatch = TestConstants.orderIdOf(1);
+        final UUID expireByMove = TestConstants.orderIdOf(2);
+        final OrderCommand first = OrderCommand.newOrder(OrderType.GTC, expireByMatch, maker, 100, 0, 1, OrderAction.ASK);
+        first.expireAt = 20;
+        final OrderCommand second = OrderCommand.newOrder(OrderType.GTC, expireByMove, maker, 101, 0, 1, OrderAction.ASK);
+        second.expireAt = 20;
+        final OrderCommand ioc = OrderCommand.newOrder(OrderType.IOC, TestConstants.orderIdOf(3), taker, 100, 100, 1, OrderAction.BID);
+        final OrderCommand move = OrderCommand.update(expireByMove, maker, 101);
+        final OrderCommand[] commands = {
+                first, second, ioc, move,
+                OrderCommand.newOrder(OrderType.GTC, TestConstants.orderIdOf(4), maker, 102, 0, Long.MAX_VALUE, OrderAction.ASK),
+                OrderCommand.newOrder(OrderType.GTC, TestConstants.orderIdOf(5), maker, 102, 0, Long.MAX_VALUE, OrderAction.ASK),
+                OrderCommand.newOrder(OrderType.GTC, TestConstants.orderIdOf(6), maker, 102, 0, 2, OrderAction.ASK)
+        };
+        for (IOrderBook book : books) {
+            final L2BookReconstruction reconstruction = new L2BookReconstruction();
+            final L2MarketDataDelta delta = new L2MarketDataDelta(new L2MarketDataDelta.OverflowPool());
+            for (int i = 0; i < commands.length; i++) {
+                final OrderCommand cmd = commands[i].copy();
+                cmd.timestamp = i < 2 ? 10 : 30;
+                cmd.marketDataDelta = delta;
+                final CommandResultCode result = IOrderBook.processCommand(book, cmd);
+                assertEquals(i == 3 ? CommandResultCode.MATCHING_ORDER_EXPIRED : CommandResultCode.SUCCESS, result);
+                reconstruction.applyAndCheck(delta, book.getL2MarketDataSnapshot(), cmd.toString());
+                delta.resetRows();
+            }
+            reconstruction.assertMatches(new L2MarketData(new long[]{102L}, new long[]{0L}, new long[]{3L},
+                    new long[0], new long[0], new long[0]), "Zero volume with three orders is still a live level");
+        }
+    }
+
     private static void run(final SelfTradeProtectionMode stp) {
         final OrdersProcessingConfiguration cfg = OrdersProcessingConfiguration.builder().selfTradeProtectionMode(stp).build();
         final Counters counters = new Counters();
@@ -71,13 +113,18 @@ public class OrderBookNaiveDirectEquivalenceTest {
             final IOrderBook naive = new OrderBookNaiveImpl(SPEC, LoggingConfiguration.DEFAULT, cfg);
             final IOrderBook direct = new OrderBookDirectImpl(SPEC, ObjectsPool.createDefaultTestPool(),
                     OrderBookEventsHelper.NON_POOLED_EVENTS_HELPER, LoggingConfiguration.DEFAULT, cfg);
+            final L2BookReconstruction naiveReconstruction = new L2BookReconstruction();
+            final L2BookReconstruction directReconstruction = new L2BookReconstruction();
+            final L2MarketDataDelta.OverflowPool pool = new L2MarketDataDelta.OverflowPool();
+            final L2MarketDataDelta naiveDelta = new L2MarketDataDelta(pool);
+            final L2MarketDataDelta directDelta = new L2MarketDataDelta(pool);
             final List<UUID[]> placed = new ArrayList<>(); // {orderId, uid}
             long nextId = 1;
 
             for (int step = 0; step < COMMANDS; step++) {
                 final UUID uid = TestConstants.uidOf(1 + rnd.nextInt(3));
                 final OrderAction action = rnd.nextBoolean() ? OrderAction.BID : OrderAction.ASK;
-                final int kind = rnd.nextInt(22);
+                final int kind = rnd.nextInt(26);
                 final OrderCommand cmd;
                 if (kind < 10) {
                     // resting orders around 1000, sometimes crossing the spread
@@ -102,6 +149,11 @@ public class OrderBookNaiveDirectEquivalenceTest {
                     final long budget = size * (985 + rnd.nextInt(30));
                     cmd = OrderCommand.newOrder(OrderType.FOK_BUDGET, TestConstants.orderIdOf(nextId++), uid, budget,
                             action == OrderAction.BID ? budget : 0, size, action);
+                } else if (kind >= 22 && !placed.isEmpty()) {
+                    final UUID[] order = placed.get(rnd.nextInt(placed.size()));
+                    cmd = kind < 24
+                            ? OrderCommand.update(order[0], order[1], 985 + rnd.nextInt(35))
+                            : OrderCommand.reduce(order[0], order[1], 1 + rnd.nextInt(20));
                 } else {
                     final long size = 1 + rnd.nextInt(40);
                     final long budget = size * 985 + rnd.nextInt((int) size * 30);
@@ -109,15 +161,22 @@ public class OrderBookNaiveDirectEquivalenceTest {
                             action == OrderAction.BID ? budget : 0, size, action);
                 }
 
+                cmd.timestamp = step + 1L;
                 final String context = "stp=" + stp + " seed=" + seed + " step=" + step + " " + cmd;
                 final L2MarketData before = naive.getL2MarketDataSnapshot(Integer.MAX_VALUE);
                 final OrderCommand naiveCmd = cmd.copy();
                 final OrderCommand directCmd = cmd.copy();
+                naiveCmd.marketDataDelta = naiveDelta;
+                directCmd.marketDataDelta = directDelta;
 
                 assertEquals(IOrderBook.processCommand(naive, naiveCmd), IOrderBook.processCommand(direct, directCmd), context);
                 assertEquals(describe(naiveCmd), describe(directCmd), context);
                 final L2MarketData after = naive.getL2MarketDataSnapshot(Integer.MAX_VALUE);
                 assertEquals(after, direct.getL2MarketDataSnapshot(Integer.MAX_VALUE), context);
+                naiveReconstruction.applyAndCheck(naiveDelta, after, context);
+                directReconstruction.applyAndCheck(directDelta, after, context);
+                naiveDelta.resetRows();
+                directDelta.resetRows();
                 naive.validateInternalState();
                 direct.validateInternalState();
 

@@ -106,6 +106,9 @@ public class OrderCommand implements IOrder {
     // optional market data
     public L2MarketData marketData;
 
+    /** Optional L2 changes. Ring-backed results are valid only during the raw results callback. */
+    public L2MarketDataDelta marketDataDelta;
+
     // sequence of last available for this command
     //public long matcherEventSequence;
     // ---- potential false sharing section ------
@@ -141,6 +144,7 @@ public class OrderCommand implements IOrder {
     public void clearEvents() {
         matcherEvent = null;
         marketData = null;
+        marketDataDelta = null;
         hasRiskPrices = false;
     }
 
@@ -283,6 +287,9 @@ public class OrderCommand implements IOrder {
 
         if (marketData != null) {
             copy.marketData = marketData.copy();
+        }
+        if (marketDataDelta != null) {
+            copy.marketDataDelta = marketDataDelta.copy();
         }
 
         return copy;
