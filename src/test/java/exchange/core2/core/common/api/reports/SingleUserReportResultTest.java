@@ -15,17 +15,23 @@
  */
 package exchange.core2.core.common.api.reports;
 
+import exchange.core2.core.common.CoreSymbolSpecification;
+import exchange.core2.core.common.Order;
+import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.PositionDirection;
+import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.UserStatus;
 import org.eclipse.collections.impl.map.mutable.primitive.IntLongHashMap;
 import org.eclipse.collections.impl.map.mutable.primitive.IntObjectHashMap;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class SingleUserReportResultTest {
 
@@ -57,5 +63,50 @@ class SingleUserReportResultTest {
     @Test
     void aChangedPositionFieldBreaksReportEquality() {
         assertNotEquals(report(position(1L)), report(position(2L)));
+    }
+
+    private static CoreSymbolSpecification spec(int symbolId, SymbolType type) {
+        return CoreSymbolSpecification.builder()
+                .symbolId(symbolId).type(type).baseCurrency(1).quoteCurrency(2)
+                .baseScaleK(10L).quoteScaleK(100L).takerFee(5L).makerFee(2L)
+                .build();
+    }
+
+    private static Order order(OrderAction action) {
+        return Order.builder()
+                .orderId(new UUID(0L, 7L)).price(3L).reserveBidPrice(4L).size(6L).filled(1L).action(action)
+                .orderTakerFee(-1L).orderMakerFee(-1L)
+                .build();
+    }
+
+    private static SingleUserReportResult reportWithOrders(int... symbols) {
+        final IntObjectHashMap<List<Order>> orders = new IntObjectHashMap<>();
+        for (int symbol : symbols) {
+            orders.put(symbol, List.of(order(OrderAction.BID), order(OrderAction.ASK)));
+        }
+        return SingleUserReportResult.createFromMatchingEngine(UID, orders);
+    }
+
+    @Test
+    void orderHoldsAddUpSpotSymbolsThatReuseAnOrderId() {
+        final IntLongHashMap holds = reportWithOrders(1, 2, 3).calculateOrderHolds(
+                symbol -> spec(symbol, symbol == 3 ? SymbolType.FUTURES_CONTRACT : SymbolType.CURRENCY_EXCHANGE_PAIR));
+
+        // per spot symbol: ask 5 lots * 10, bid 5 lots * (4 * 100 + symbol taker fee 5)
+        assertEquals(IntLongHashMap.newWithKeysValues(1, 100L, 2, 4_050L), holds);
+    }
+
+    @Test
+    void orderHoldsAreEmptyWithoutOrders() {
+        assertEquals(new IntLongHashMap(), reportWithOrders().calculateOrderHolds(symbol -> null));
+        assertEquals(new IntLongHashMap(), report(position(1L)).calculateOrderHolds(symbol -> null));
+    }
+
+    @Test
+    void orderHoldsAreRejectedWhenAnySymbolSpecificationIsMissing() {
+        final SingleUserReportResult report = reportWithOrders(1, 2);
+
+        assertThrows(IllegalStateException.class, () -> report.calculateOrderHolds(
+                symbol -> symbol == 1 ? spec(symbol, SymbolType.CURRENCY_EXCHANGE_PAIR) : null));
     }
 }

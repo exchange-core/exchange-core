@@ -15,9 +15,13 @@
  */
 package exchange.core2.core.common.api.reports;
 
+import exchange.core2.core.common.CoreSymbolSpecification;
 import exchange.core2.core.common.Order;
+import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.PositionDirection;
+import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.UserStatus;
+import exchange.core2.core.utils.CoreArithmeticUtils;
 import exchange.core2.core.utils.SerializationUtils;
 import net.openhft.chronicle.bytes.BytesIn;
 import net.openhft.chronicle.bytes.BytesOut;
@@ -30,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -89,6 +94,46 @@ public final class SingleUserReportResult implements ReportResult {
                     symbolOrders.stream().collect(Collectors.toMap(Order::getOrderId, order -> order))));
         }
         return indexed;
+    }
+
+    /**
+     * Calculate the funds held by the open spot (currency exchange pair) orders in this report.
+     * An ASK holds base currency for its remaining lots. A BID holds quote currency for its
+     * remaining lots at the reserve price, plus the higher of its taker and maker fees.
+     * Orders on other symbol types are skipped. The report is not modified.
+     *
+     * @param symbolSpecLookup returns the specification of a symbol ID, or null if it is unknown
+     * @return held amounts by currency ID, in that currency's units; empty if there are no spot orders
+     * @throws IllegalStateException if the lookup returns null for any symbol with open orders.
+     *                               No partial result is returned, as the totals would be incomplete.
+     */
+    public IntLongHashMap calculateOrderHolds(final IntFunction<CoreSymbolSpecification> symbolSpecLookup) {
+        final IntLongHashMap holds = new IntLongHashMap();
+        if (orders == null) {
+            return holds;
+        }
+
+        orders.forEachKeyValue((symbol, symbolOrders) -> {
+            final CoreSymbolSpecification spec = symbolSpecLookup.apply(symbol);
+            if (spec == null) {
+                throw new IllegalStateException("No symbol specification for symbol " + symbol);
+            }
+            if (spec.type != SymbolType.CURRENCY_EXCHANGE_PAIR) {
+                return;
+            }
+
+            for (final Order order : symbolOrders) {
+                final long remaining = order.getSize() - order.getFilled();
+                if (order.getAction() == OrderAction.ASK) {
+                    holds.addToValue(spec.baseCurrency, CoreArithmeticUtils.calculateAmountAsk(remaining, spec));
+                } else {
+                    final long holdFee = CoreArithmeticUtils.bidHoldFee(order.getOrderTakerFee(), order.getOrderMakerFee(), spec);
+                    holds.addToValue(spec.quoteCurrency,
+                            CoreArithmeticUtils.calculateAmountBidHold(remaining, order.getReserveBidPrice(), holdFee, spec));
+                }
+            }
+        });
+        return holds;
     }
 
     private SingleUserReportResult(final BytesIn bytesIn) {

@@ -18,6 +18,7 @@ package exchange.core2.core.processors.journaling;
 import exchange.core2.tests.util.TestConstants;
 import com.lmax.disruptor.RingBuffer;
 import exchange.core2.core.ExchangeApi;
+import exchange.core2.core.ExchangeCore;
 import exchange.core2.core.common.Order;
 import exchange.core2.core.common.OrderAction;
 import exchange.core2.core.common.OrderFees;
@@ -26,6 +27,9 @@ import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.cmd.OrderCommandType;
 import exchange.core2.core.common.config.ExchangeConfiguration;
 import exchange.core2.core.common.config.InitialStateConfiguration;
+import exchange.core2.core.common.config.PerformanceConfiguration;
+import exchange.core2.core.common.config.PipelineType;
+import exchange.core2.core.common.config.SerializationConfiguration;
 import exchange.core2.core.orderbook.OrderBookDirectImpl.DirectOrder;
 import net.jpountz.lz4.LZ4Compressor;
 import net.openhft.chronicle.bytes.Bytes;
@@ -41,8 +45,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -583,6 +591,153 @@ class DiskSerializationProcessorTest {
         assertTrue(ex.getMessage().contains("compressed block"), ex.getMessage());
     }
 
+    @Test
+    void replayStopsAfterTheJournalTimestampLimit(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        writeTimedUsers(journalDirectory, compressor, 100, 200, 200, 300);
+
+        // limit -> number of replayed commands, the limit itself is included
+        final long[][] cases = {{99, 0}, {100, 1}, {150, 1}, {200, 3}, {299, 3}, {300, 4}, {Long.MAX_VALUE, 4}};
+        for (final long[] testCase : cases) {
+            final var replay = replayUpTo(testCase[0]);
+            final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+            final long lastSeq = createProcessor(journalDirectory, replay, compressor)
+                    .replayJournalFull(replay, new ExchangeApi(ring, compressor));
+            assertEquals(testCase[1], lastSeq, "limit " + testCase[0]);
+            // slot 0 takes the grouping control command
+            assertEquals(testCase[1], ring.getCursor(), "limit " + testCase[0]);
+        }
+    }
+
+    @Test
+    void timestampLimitAppliesInsideCompressedBlockAndStopsLaterPartitions(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeTimedUsers(journalDirectory, compressor, 100, 200, 300);
+        final byte[] records = Files.readAllBytes(file);
+        Files.write(file, compressedBlock(compressor, records));
+        // the next partition must not be reached
+        Files.write(journalDirectory.resolve("test_journal_0_0002.ecj"), records);
+
+        final var replay = replayUpTo(200);
+        final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+        assertEquals(2L, createProcessor(journalDirectory, replay, compressor)
+                .replayJournalFull(replay, new ExchangeApi(ring, compressor)));
+        assertEquals(2L, ring.getCursor());
+    }
+
+    @Test
+    void startupWithTimestampLimitRejectsJournaling(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeTimedUsers(journalDirectory, compressor, 100, 200);
+        // an incomplete last record, which a full recovery would remove
+        truncate(file, ADD_USER_RECORD_LENGTH + 20);
+
+        final var replay = replayUpTo(150);
+
+        assertThrows(IllegalStateException.class,
+                () -> createProcessor(journalDirectory, replay, compressor, SerializationConfiguration.DISK_JOURNALING));
+        assertEquals(ADD_USER_RECORD_LENGTH + 20, Files.size(file));
+    }
+
+    @Test
+    void autoDiscoveryRejectsFiniteCutoffBeforeSnapshot(@TempDir Path dir) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var disk = SerializationConfiguration.DISK_SNAPSHOT_ONLY;
+        writeSnapshotFile(dir, "auto", 7, "ME", 0);
+        writeSnapshotFile(dir, "auto", 7, "RE", 0);
+        Files.writeString(dir.resolve("auto.eca"),
+                "0 seq=10 timestampNs=200 snapshotId=7 type=ME instance=0 journalSeq=10\n"
+              + "0 seq=10 timestampNs=200 snapshotId=7 type=RE instance=0 journalSeq=10\n");
+        // Control: the snapshot is complete and eligible for unrestricted recovery.
+        final var full = InitialStateConfiguration.lastKnownStateFromJournal("auto");
+        assertEquals(7L, createProcessor(dir, full, compressor, disk).resolveSnapshotId(full));
+        final var limited = InitialStateConfiguration.builder()
+                .exchangeId("auto")
+                .discoverLatestSnapshot(true)
+                .throwIfSnapshotNotFound(true)
+                .journalTimestampNs(150L)
+                .build();
+        final var ex = assertThrows(IllegalStateException.class,
+                () -> createProcessor(dir, limited, compressor, disk));
+        assertTrue(ex.getMessage().contains("journalTimestampNs"), ex.getMessage());
+    }
+
+    @Test
+    void invalidCutoffLeavesNoWorkers(@TempDir Path journalDirectory) {
+        final var threads = new CopyOnWriteArrayList<Thread>();
+        final var perf = PerformanceConfiguration.baseBuilder()
+                .pipelineType(PipelineType.DISRUPTOR)
+                .threadFactory(task -> {
+                    final Thread thread = new Thread(task);
+                    threads.add(thread);
+                    return thread;
+                })
+                .build();
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var disk = diskConfig(journalDirectory, compressor, 64 * 1024, 2048);
+        final var config = ExchangeConfiguration.defaultBuilder()
+                .performanceCfg(perf)
+                .initStateCfg(replayUpTo(150))
+                .serializationCfg(new SerializationConfiguration(true, cfg -> new DiskSerializationProcessor(cfg, disk)))
+                .build();
+
+        final var core = new AtomicReference<ExchangeCore>();
+        try {
+            final var ex = assertThrows(IllegalStateException.class, () -> {
+                core.set(new ExchangeCore((cmd, seq) -> {
+                }, config));
+                threads.clear(); // exclude the loader threads used during construction
+                core.get().startup();
+            });
+            assertTrue(ex.getMessage().contains("journalTimestampNs"), ex.getMessage());
+            assertFalse(threads.stream().anyMatch(Thread::isAlive));
+        } finally {
+            if (core.get() != null && threads.stream().anyMatch(Thread::isAlive)) {
+                core.get().shutdown(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void startupWithTimestampLimitKeepsLaterRecordsWhenJournalingIsDisabled(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final Path file = writeTimedUsers(journalDirectory, compressor, 100, 200);
+        // an incomplete last record stays as well: only a recovery that goes on journaling removes it
+        truncate(file, ADD_USER_RECORD_LENGTH + 20);
+        final byte[] before = Files.readAllBytes(file);
+
+        for (final long limit : new long[]{150, 1000}) {
+            final var replay = replayUpTo(limit);
+            final var ring = RingBuffer.createSingleProducer(OrderCommand::new, 16);
+            createProcessor(journalDirectory, replay, compressor)
+                    .replayJournalFullAndThenEnableJouraling(replay, new ExchangeApi(ring, compressor));
+
+            assertEquals(TestConstants.uidOf(1), ring.get(1).getUid());
+            // grouping off, the first user, grouping on
+            assertEquals(2L, ring.getCursor());
+            assertArrayEquals(before, Files.readAllBytes(file));
+        }
+    }
+
+    private static InitialStateConfiguration replayUpTo(long timestampNs) {
+        return InitialStateConfiguration.builder()
+                .exchangeId("test")
+                .journalTimestampNs(timestampNs)
+                .build();
+    }
+
+    private static Path writeTimedUsers(Path journalDirectory, LZ4Compressor compressor, long... timestamps) throws IOException {
+        final var writer = createProcessor(journalDirectory, InitialStateConfiguration.cleanStartJournaling("test"), compressor);
+        writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
+        for (int i = 0; i < timestamps.length; i++) {
+            final OrderCommand cmd = addUser(i + 1);
+            cmd.timestamp = timestamps[i];
+            writer.writeToJournal(cmd, i + 1, true);
+        }
+        writer.closeJournal();
+        return journalDirectory.resolve("test_journal_0_0001.ecj");
+    }
+
     private static Path writeThreeUsers(Path journalDirectory, LZ4Compressor compressor) throws IOException {
         final var writer = createProcessor(journalDirectory, InitialStateConfiguration.cleanStartJournaling("test"), compressor);
         writer.enableJournaling(0, new ExchangeApi(RingBuffer.createSingleProducer(OrderCommand::new, 8), compressor));
@@ -657,14 +812,29 @@ class DiskSerializationProcessorTest {
                         .initStateCfg(initial)
                         .performanceCfg(perf)
                         .build(),
-                DiskSerializationProcessorConfiguration.builder()
+                diskConfig(journalDirectory, compressor, bufferSize, compressThreshold));
+    }
+
+    private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
+                                                              LZ4Compressor compressor, SerializationConfiguration serialization) {
+        return new DiskSerializationProcessor(
+                ExchangeConfiguration.defaultBuilder()
+                        .initStateCfg(initial)
+                        .serializationCfg(serialization)
+                        .build(),
+                diskConfig(journalDirectory, compressor, 64 * 1024, 2048));
+    }
+
+    private static DiskSerializationProcessorConfiguration diskConfig(Path journalDirectory, LZ4Compressor compressor,
+                                                                      int bufferSize, int compressThreshold) {
+        return DiskSerializationProcessorConfiguration.builder()
                         .storageFolder(journalDirectory.toString())
                         .journalFileMaxSize(2 * 1024 * 1024)
                         .journalBufferSize(bufferSize)
                         .journalBatchCompressThreshold(compressThreshold)
                         .snapshotLz4CompressorFactory(() -> compressor)
                         .journalLz4CompressorFactory(() -> compressor)
-                        .build());
+                        .build();
     }
 
     @Test
