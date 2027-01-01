@@ -409,7 +409,7 @@ public final class TestOrdersGenerator {
         return order;
     }
 
-    private static ApiCommand generateRandomInstantApiOrder(final TestOrdersGeneratorSession session, final OrderCommand scratchCmd) {
+    static ApiPlaceOrder generateRandomInstantApiOrder(final TestOrdersGeneratorSession session, final OrderCommand scratchCmd) {
 
         final Random rand = session.rand;
 
@@ -428,16 +428,18 @@ public final class TestOrdersGenerator {
             orderType = OrderType.IOC;
             priceOrBudget = priceLimit;
             reserveBidPrice = action == OrderAction.BID ? session.maxPrice : 0;
-            final long availableVolume = action == OrderAction.ASK ? session.lastTotalVolumeAsk : session.lastTotalVolumeBid;
+            final OrderAction restingSide = action.opposite();
+            final long availableVolume = restingSide == OrderAction.ASK ? session.lastTotalVolumeAsk : session.lastTotalVolumeBid;
 
             long bigRand = rand.nextLong();
             bigRand = bigRand < 0 ? -1 - bigRand : bigRand;
             size = 1 + bigRand % (availableVolume + 1);
 
-            if (action == OrderAction.ASK) {
-                session.lastTotalVolumeAsk = Math.max(session.lastTotalVolumeAsk - size, 0);
+            final long remainingVolume = Math.max(availableVolume - size, 0);
+            if (restingSide == OrderAction.ASK) {
+                session.lastTotalVolumeAsk = remainingVolume;
             } else {
-                session.lastTotalVolumeBid = Math.max(session.lastTotalVolumeAsk - size, 0);
+                session.lastTotalVolumeBid = remainingVolume;
             }
 
         } else if (rand.nextInt(32) == 0) {
