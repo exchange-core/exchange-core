@@ -51,7 +51,10 @@ public final class StateHashReportResult implements ReportResult {
 
     public int getStateHash() {
 
+        // Sort by the canonical SubmoduleKey ordering so the hash does not depend
+        // on the iteration order (comparator) of the map supplied by the caller.
         final int[] hashes = hashCodes.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
                 .mapToInt(e -> Objects.hash(e.getKey(), e.getValue())).toArray();
 
         return Arrays.hashCode(hashes);
