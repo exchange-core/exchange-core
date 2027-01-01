@@ -94,6 +94,28 @@ class TestDataEfficiencyTest {
     }
 
     @Test
+    void uniformBenchmarksGenerateExactlyTheRequestedCommands() {
+        assertUniformBenchmarkCounts(10, 2, 2, 2, 2, 1, 1);
+        assertUniformBenchmarkCounts(15, 3, 3, 3, 2, 2, 2);
+        assertUniformBenchmarkCounts(18, 3, 3, 3, 3, 3, 3);
+        assertUniformBenchmarkCounts(2, 1, 1, 0, 0, 0, 0);
+        assertUniformBenchmarkCounts(0, 0, 0, 0, 0, 0, 0);
+    }
+
+    private static void assertUniformBenchmarkCounts(int requested, int... perSymbol) {
+        final var data = ExchangeTestContainer.prepareTestDataAsync(TestDataParameters.singlePairMarginBuilder()
+                .numSymbols(perSymbol.length).uniformSymbols(true)
+                .totalTransactionsNumber(requested).targetOrderBookOrdersTotal(0).build(), 1);
+        final var result = data.getGenResult().join();
+
+        assertEquals(requested, result.getApiCommandsBenchmark().join().size());
+        assertEquals(requested, result.getBenchmarkCommandsSize());
+        assertArrayEquals(perSymbol, data.getCoreSymbolSpecifications().join().stream()
+                .mapToInt(spec -> result.getGenResults().get(spec.symbolId).getCommandsBenchmark().size())
+                .toArray());
+    }
+
+    @Test
     void compactUserAccountsMatchesBitSetGenerationExactly() {
         final List<BitSet> legacy = UserCurrencyAccountsGenerator.generateUsers(20_000, TestConstants.ALL_CURRENCIES);
         final UserCurrencyAccountsGenerator.CompactUserAccounts compact =
