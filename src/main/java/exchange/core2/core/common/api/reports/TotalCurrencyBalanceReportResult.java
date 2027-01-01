@@ -81,6 +81,17 @@ public final class TotalCurrencyBalanceReportResult implements ReportResult {
         return getGlobalBalancesSum().allSatisfy(amount -> amount == 0L);
     }
 
+    public boolean isOpenInterestBalanced() {
+        final IntLongHashMap diff = new IntLongHashMap();
+        if (openInterestLong != null) {
+            openInterestLong.forEachKeyValue(diff::addToValue);
+        }
+        if (openInterestShort != null) {
+            openInterestShort.forEachKeyValue((k, v) -> diff.addToValue(k, -v));
+        }
+        return diff.allSatisfy(vol -> vol == 0L);
+    }
+
     public static TotalCurrencyBalanceReportResult merge(final Stream<BytesIn> pieces) {
         return pieces
                 .map(TotalCurrencyBalanceReportResult::new)
