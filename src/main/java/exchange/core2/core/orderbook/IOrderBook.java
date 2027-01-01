@@ -128,6 +128,8 @@ public interface IOrderBook extends WriteBytesMarshallable, StateHash {
      * Produces garbage.<p>
      * Orders must be processed before doing any other mutable call.<p>
      *
+     * Orders are returned in order id (UUID) order.<p>
+     *
      * @param uidHi user UUID, most significant bits
      * @param uidLo user UUID, least significant bits
      * @return list of orders

@@ -26,6 +26,7 @@ import exchange.core2.core.common.SymbolType;
 import exchange.core2.core.common.config.OrdersProcessingConfiguration;
 import exchange.core2.core.utils.CoreArithmeticUtils;
 import exchange.core2.core.common.L2MarketData;
+import exchange.core2.core.common.Order;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.cmd.CommandResultCode;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static exchange.core2.core.common.OrderAction.ASK;
 import static exchange.core2.core.common.OrderAction.BID;
@@ -160,6 +162,36 @@ public abstract class OrderBookBaseTest {
         orderBook.validateInternalState();
     }
 
+
+    @Test
+    public void userOrderReportKeepsOrderIdOrdering() {
+        clearOrderBook();
+        for (long id : List.of(91L, 0L, Long.MAX_VALUE, 7L)) {
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(id), UID_1, INITIAL_PRICE, 0L, 1L, ASK), SUCCESS);
+        }
+        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2L), UID_2, INITIAL_PRICE, 0L, 1L, ASK), SUCCESS);
+        // the report lists orders in UUID order
+        assertEquals(Stream.of(91L, 0L, Long.MAX_VALUE, 7L).map(TestConstants::orderIdOf).sorted().toList(),
+                orderBook.findUserOrders(UID_1).stream().map(Order::getOrderId).toList());
+    }
+
+    @Test
+    public void userOrderReportKeepsBidOrderIdOrderingAndPriority() {
+        clearOrderBook();
+        for (long id : List.of(91L, 0L, Long.MAX_VALUE, 7L)) {
+            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(id), UID_1, INITIAL_PRICE, INITIAL_PRICE + 10L, 1L, BID), SUCCESS);
+        }
+        // the report lists bids in UUID order, as it does for asks
+        assertEquals(Stream.of(91L, 0L, Long.MAX_VALUE, 7L).map(TestConstants::orderIdOf).sorted().toList(),
+                orderBook.findUserOrders(UID_1).stream().map(Order::getOrderId).toList());
+
+        // the first bid placed is still the first to trade at that price
+        OrderCommand cmd = OrderCommand.newOrder(IOC, TestConstants.orderIdOf(123L), UID_2, INITIAL_PRICE, 0L, 1L, ASK);
+        processAndValidate(cmd, SUCCESS);
+        List<MatcherTradeEvent> events = cmd.extractEvents();
+        assertThat(events.size(), is(1));
+        checkEventTrade(events.get(0), 91L, INITIAL_PRICE, 1L);
+    }
 
     @Test
     public void shouldInitializeWithoutErrors() {
