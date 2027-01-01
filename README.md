@@ -378,6 +378,11 @@ To recover, use the same exchange ID and storage directory. Set `initStateCfg` t
 For `baseSeq`, use `journalSeq` from the `RE` entry for that snapshot in `<exchangeId>.eca`.
 For older entries that only have `seq`, add the previous run's configured base sequence (zero on a clean start) to `seq`.
 
+Alternatively, `InitialStateConfiguration.lastKnownStateFromJournal(exchangeId)` discovers the latest complete snapshot and its base sequence automatically and replays that snapshot's journal.
+A snapshot is complete only when every configured risk engine and matching engine has stored its part: all snapshot files and main-log entries exist for the configured instances.
+Incomplete snapshots are skipped. Complete snapshots are ranked by the `journalSeq` of their `RE` entries in `<exchangeId>.eca`, not by snapshot ID, because IDs only need to be unique and nonzero; if the log cannot establish which snapshot is latest, recovery fails with a clear error. The chosen snapshot's base sequence comes from its `RE` entry; a snapshot whose `RE` entry has no `journalSeq` fails with a clear error instead of guessing.
+Automatic recovery also fails clearly when no complete snapshot exists or when the main log is missing. A damaged last line in the main log (for example, a line cut by a crash) is ignored.
+
 Keep a complete snapshot and its journal partitions together. Replay stops at a missing partition, and
 corrupted files can prevent startup. Verify balances and open orders before resuming trading, and test
 recovery on a copy of the data before changing engine versions.

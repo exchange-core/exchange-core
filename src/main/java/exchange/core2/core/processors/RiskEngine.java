@@ -124,7 +124,7 @@ public final class RiskEngine implements WriteBytesMarshallable {
 
             // TODO refactor, change to creator (simpler init)`
             final State state = serializationProcessor.loadData(
-                    initStateCfg.getSnapshotId(),
+                    serializationProcessor.resolveSnapshotId(initStateCfg),
                     MODULE_RE,
                     shardId,
                     bytesIn -> {

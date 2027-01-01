@@ -129,6 +129,192 @@ class DiskSerializationProcessorTest {
         assertTrue(ex.getMessage().contains("simulated read failure"), ex.getMessage());
     }
 
+
+    @Test
+    void autoSelectsLatestCompleteSnapshotAndSkipsIncomplete(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "auto";
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "RE", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 8, "ME", 0); // interrupted: no RE part
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                logLine(7, "ME", 0, "100") + logLine(7, "RE", 0, "100") + logLine(8, "ME", 0, "200"));
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(7L, processor.resolveSnapshotId(cfg));
+        assertEquals(100L, processor.resolveSnapshotBaseSeq(cfg));
+    }
+
+
+    @Test
+    void autoSelectsHighestJournalSeqNotHighestId(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "ranked";
+        writeSnapshotFile(journalDirectory, exchangeId, 101, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 101, "RE", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 50, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 50, "RE", 0);
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                logLine(101, "ME", 0, "100") + logLine(101, "RE", 0, "100")
+                        + logLine(50, "ME", 0, "150") + logLine(50, "RE", 0, "150")
+                        + logLine(6, "ME", 0, "200") + logLine(6, "RE", 0, "200"));
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(50L, processor.resolveSnapshotId(cfg));
+        assertEquals(150L, processor.resolveSnapshotBaseSeq(cfg));
+    }
+
+    @Test
+    void discoversANegativeSnapshotId(@TempDir Path journalDirectory) throws IOException {
+        assertLatest(journalDirectory, -50, 200, new long[][]{{101, 100}, {-50, 200}});
+    }
+
+    @Test
+    void ignoresATieBelowTheHighestSequence(@TempDir Path journalDirectory) throws IOException {
+        assertLatest(journalDirectory, 101, 200, new long[][]{{103, 100}, {102, 100}, {101, 200}});
+    }
+
+    @Test
+    void ignoresAZeroSnapshotId(@TempDir Path journalDirectory) throws IOException {
+        assertLatest(journalDirectory, 101, 100, new long[][]{{101, 100}, {0, 200}});
+    }
+
+    private static void assertLatest(Path journalDirectory, long expectedId, long expectedBaseSeq,
+                                     long[][] snapshots) throws IOException {
+        final String exchangeId = "ranked";
+        final var log = new StringBuilder();
+        for (final long[] pair : snapshots) {
+            for (final String type : new String[]{"ME", "RE"}) {
+                writeSnapshotFile(journalDirectory, exchangeId, pair[0], type, 0);
+                log.append(logLine(pair[0], type, 0, Long.toString(pair[1])));
+            }
+        }
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"), log.toString());
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg,
+                LZ4Factory.fastestJavaInstance().fastCompressor());
+        assertEquals(expectedId, processor.resolveSnapshotId(cfg));
+        assertEquals(expectedBaseSeq, processor.resolveSnapshotBaseSeq(cfg));
+    }
+
+    @Test
+    void autoFailsClearlyWhenJournalSeqDoesNotOrderSnapshots(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "tied";
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "RE", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 8, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 8, "RE", 0);
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                logLine(7, "ME", 0, "100") + logLine(7, "RE", 0, "100")
+                        + logLine(8, "ME", 0, "100") + logLine(8, "RE", 0, "100"));
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var ex = assertThrows(IllegalStateException.class,
+                () -> createProcessor(journalDirectory, cfg, compressor));
+        assertTrue(ex.getMessage().contains("same journalSeq"), ex.getMessage());
+    }
+
+    @Test
+    void autoAcceptsValidLastMainLogLineWithoutNewline(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "trimmed";
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "RE", 0);
+        final String content = logLine(7, "ME", 0, "100") + logLine(7, "RE", 0, "100");
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                content.substring(0, content.length() - 1));
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(7L, processor.resolveSnapshotId(cfg));
+        assertEquals(100L, processor.resolveSnapshotBaseSeq(cfg));
+    }
+
+    @Test
+    void autoIgnoresDamagedLastMainLogLineAndFallsBackToCompleteSnapshot(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "damaged";
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 7, "RE", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 9, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 9, "RE", 0);
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                logLine(7, "ME", 0, "100") + logLine(7, "RE", 0, "100")
+                        + logLine(9, "ME", 0, "200") + "0 seq=4 snapshotId=9 type=RE instance=0 journalS");
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var processor = createProcessor(journalDirectory, cfg, compressor);
+        assertEquals(7L, processor.resolveSnapshotId(cfg));
+        assertEquals(100L, processor.resolveSnapshotBaseSeq(cfg));
+    }
+
+    @Test
+    void autoFailsClearlyWithNoCompleteSnapshot(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        writeSnapshotFile(journalDirectory, "none", 3, "ME", 0); // incomplete
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal("none");
+        final var ex = assertThrows(IllegalStateException.class, () -> createProcessor(journalDirectory, cfg, compressor));
+        assertTrue(ex.getMessage().contains("No complete snapshot"), ex.getMessage());
+    }
+
+    @Test
+    void autoFailsClearlyWhenMainLogIsMissing(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        writeSnapshotFile(journalDirectory, "nolog", 3, "ME", 0);
+        writeSnapshotFile(journalDirectory, "nolog", 3, "RE", 0);
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal("nolog");
+        final var ex = assertThrows(IllegalStateException.class, () -> createProcessor(journalDirectory, cfg, compressor));
+        assertTrue(ex.getMessage().contains("main log") && ex.getMessage().contains("missing"), ex.getMessage());
+    }
+
+    @Test
+    void autoFailsClearlyWhenBaseSequenceIsMissing(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        writeSnapshotFile(journalDirectory, "legacy", 3, "ME", 0);
+        writeSnapshotFile(journalDirectory, "legacy", 3, "RE", 0);
+        Files.writeString(journalDirectory.resolve("legacy.eca"), logLine(3, "ME", 0, null) + logLine(3, "RE", 0, null));
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal("legacy");
+        final var ex = assertThrows(IllegalStateException.class, () -> createProcessor(journalDirectory, cfg, compressor));
+        assertTrue(ex.getMessage().contains("no journalSeq"), ex.getMessage());
+    }
+
+    private static void writeSnapshotFile(Path directory, String exchangeId, long snapshotId, String type, int instanceId)
+            throws IOException {
+        Files.writeString(directory.resolve(exchangeId + "_snapshot_" + snapshotId + "_" + type + instanceId + ".ecs"), "");
+    }
+
+    private static String logLine(long snapshotId, String type, int instanceId, String journalSeq) {
+        return "0 seq=1 timestampNs=1 snapshotId=" + snapshotId + " type=" + type
+                + " instance=" + instanceId + (journalSeq == null ? "" : " journalSeq=" + journalSeq) + "\n";
+    }
+
+
+    @Test
+    void autoRequiresEveryConfiguredEnginePart(@TempDir Path journalDirectory) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final String exchangeId = "multi";
+        writeSnapshotFile(journalDirectory, exchangeId, 4, "ME", 0);
+        writeSnapshotFile(journalDirectory, exchangeId, 4, "ME", 1);
+        writeSnapshotFile(journalDirectory, exchangeId, 4, "RE", 0);
+        Files.writeString(journalDirectory.resolve(exchangeId + ".eca"),
+                logLine(4, "ME", 0, "10") + logLine(4, "ME", 1, "10") + logLine(4, "RE", 0, "10"));
+
+        final InitialStateConfiguration cfg = InitialStateConfiguration.lastKnownStateFromJournal(exchangeId);
+        final var perf = exchange.core2.core.common.config.PerformanceConfiguration.baseBuilder()
+                .matchingEnginesNum(2).riskEnginesNum(1).build();
+        final var processor = createProcessor(journalDirectory, cfg, compressor, perf);
+        assertEquals(4L, processor.resolveSnapshotId(cfg));
+        assertEquals(10L, processor.resolveSnapshotBaseSeq(cfg));
+
+        Files.delete(journalDirectory.resolve(exchangeId + "_snapshot_4_ME1.ecs"));
+        final var ex = assertThrows(IllegalStateException.class,
+                () -> createProcessor(journalDirectory, cfg, compressor, perf));
+        assertTrue(ex.getMessage().contains("No complete snapshot"), ex.getMessage());
+    }
+
     @Test
     void shutdownBeforeFirstJournaledCommand(@TempDir Path journalDirectory) throws IOException {
         final LZ4Compressor compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
@@ -453,9 +639,23 @@ class DiskSerializationProcessorTest {
 
     private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
                                                               LZ4Compressor compressor, int bufferSize, int compressThreshold) {
+        return createProcessor(journalDirectory, initial, compressor, bufferSize, compressThreshold,
+                exchange.core2.core.common.config.PerformanceConfiguration.DEFAULT);
+    }
+
+    private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
+                                                              LZ4Compressor compressor,
+                                                              exchange.core2.core.common.config.PerformanceConfiguration perf) {
+        return createProcessor(journalDirectory, initial, compressor, 4096, 2048, perf);
+    }
+
+    private static DiskSerializationProcessor createProcessor(Path journalDirectory, InitialStateConfiguration initial,
+                                                              LZ4Compressor compressor, int bufferSize, int compressThreshold,
+                                                              exchange.core2.core.common.config.PerformanceConfiguration perf) {
         return new DiskSerializationProcessor(
                 ExchangeConfiguration.defaultBuilder()
                         .initStateCfg(initial)
+                        .performanceCfg(perf)
                         .build(),
                 DiskSerializationProcessorConfiguration.builder()
                         .storageFolder(journalDirectory.toString())

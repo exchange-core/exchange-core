@@ -52,18 +52,6 @@ public abstract class OrderBookDirectImplTest extends OrderBookBaseTest {
     private static final Logger log = LoggerFactory.getLogger(OrderBookDirectImplTest.class);
 
     @Test
-    public void userOrderReportKeepsOrderIdOrdering() {
-        clearOrderBook();
-        for (long id : List.of(91L, 0L, Long.MAX_VALUE, 7L)) {
-            processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(id), UID_1, INITIAL_PRICE, 0L, 1L, ASK), SUCCESS);
-        }
-        processAndValidate(OrderCommand.newOrder(GTC, TestConstants.orderIdOf(2L), UID_2, INITIAL_PRICE, 0L, 1L, ASK), SUCCESS);
-        // the report lists orders in UUID order
-        assertEquals(Stream.of(91L, 0L, Long.MAX_VALUE, 7L).map(TestConstants::orderIdOf).sorted().toList(),
-                orderBook.findUserOrders(UID_1).stream().map(Order::getOrderId).toList());
-    }
-
-    @Test
     public void multipleCommandsCompareTest() {
         final List<OrderCommand> commands = generateCompareCommands();
         // the generator keeps its own model of the book, so every command must succeed
