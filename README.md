@@ -383,6 +383,13 @@ A snapshot is complete only when every configured risk engine and matching engin
 Incomplete snapshots are skipped. Complete snapshots are ranked by the `journalSeq` of their `RE` entries in `<exchangeId>.eca`, not by snapshot ID, because IDs only need to be unique and nonzero; if the log cannot establish which snapshot is latest, recovery fails with a clear error. The chosen snapshot's base sequence comes from its `RE` entry; a snapshot whose `RE` entry has no `journalSeq` fails with a clear error instead of guessing.
 Automatic recovery also fails clearly when no complete snapshot exists or when the main log is missing. A damaged last line in the main log (for example, a line cut by a crash) is ignored.
 
+To rebuild the state as of an earlier time, set `journalTimestampNs` on the configuration to that exchange time and
+use `SerializationConfiguration.DISK_SNAPSHOT_ONLY`. Commands up to and including that time are replayed. Building
+`ExchangeCore` fails if journaling is enabled with such a limit, because new commands would be journaled after records that were not
+replayed.
+Select the snapshot explicitly, and make sure it was taken at or before that time, or replay from the beginning.
+Automatic snapshot discovery does not look at snapshot time, so building `ExchangeCore` also fails if it is combined with such a limit.
+
 Keep a complete snapshot and its journal partitions together. Replay stops at a missing partition, and
 corrupted files can prevent startup. Verify balances and open orders before resuming trading, and test
 recovery on a copy of the data before changing engine versions.
