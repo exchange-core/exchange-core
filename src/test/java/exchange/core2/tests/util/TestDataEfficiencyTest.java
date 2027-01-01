@@ -94,6 +94,22 @@ class TestDataEfficiencyTest {
     }
 
     @Test
+    void uniformSymbolsGenerateExactlyTheRequestedBenchmarkCommands() {
+        for (final int requested : new int[]{10, 15, 18}) {
+            final var data = ExchangeTestContainer.prepareTestDataAsync(TestDataParameters.singlePairMarginBuilder()
+                    .numSymbols(6).uniformSymbols(true)
+                    .totalTransactionsNumber(requested).targetOrderBookOrdersTotal(0).build(), 1);
+            final var result = data.getGenResult().join();
+
+            assertEquals(requested, result.getApiCommandsBenchmark().join().size());
+            assertEquals(requested, result.getBenchmarkCommandsSize());
+            final var perSymbol = result.getGenResults().values().stream()
+                    .mapToInt(r -> r.getCommandsBenchmark().size()).summaryStatistics();
+            assertTrue(perSymbol.getMax() - perSymbol.getMin() <= 1, "requested " + requested + ": " + perSymbol);
+        }
+    }
+
+    @Test
     void compactUserAccountsMatchesBitSetGenerationExactly() {
         final List<BitSet> legacy = UserCurrencyAccountsGenerator.generateUsers(20_000, TestConstants.ALL_CURRENCIES);
         final UserCurrencyAccountsGenerator.CompactUserAccounts compact =

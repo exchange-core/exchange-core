@@ -87,7 +87,11 @@ public final class TestOrdersGenerator {
             for (int i = coreSymbolSpecifications.size() - 1; i >= 0; i--) {
                 final CoreSymbolSpecification spec = coreSymbolSpecifications.get(i);
                 final int orderBookSizeTarget = (int) (targetOrderBookOrdersTotal * distribution[i] + 0.5);
-                final int commandsNum = (i != 0) ? (int) (totalTransactionsNumber * distribution[i] + 0.5) : Math.max(quotaLeft, 1);
+                final int commandsNum = config.uniformSymbols
+                        // exact split: the first (total % symbols) symbols get one more, so quotas differ by at most one
+                        ? totalTransactionsNumber / coreSymbolSpecifications.size()
+                        + (i < totalTransactionsNumber % coreSymbolSpecifications.size() ? 1 : 0)
+                        : (i != 0) ? (int) (totalTransactionsNumber * distribution[i] + 0.5) : Math.max(quotaLeft, 1);
                 quotaLeft -= commandsNum;
 //                log.debug("{}. Generating symbol {} : commands={} orderBookSizeTarget={} (quotaLeft={})", i, spec.symbolId, commandsNum, orderBookSizeTarget, quotaLeft);
                 futures.put(spec.symbolId, CompletableFuture.supplyAsync(() -> {
