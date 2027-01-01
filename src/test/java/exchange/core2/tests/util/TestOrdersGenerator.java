@@ -76,18 +76,24 @@ public final class TestOrdersGenerator {
 
         try (ExecutionTime ignore = new ExecutionTime(t -> log.debug("All test commands generated in {}", t))) {
 
+            final int numSymbols = coreSymbolSpecifications.size();
             final double[] distribution = config.uniformSymbols
-                    ? createUniformDistribution(coreSymbolSpecifications.size())
-                    : createWeightedDistribution(coreSymbolSpecifications.size(), seed);
+                    ? createUniformDistribution(numSymbols)
+                    : createWeightedDistribution(numSymbols, seed);
             int quotaLeft = totalTransactionsNumber;
             final Map<Integer, CompletableFuture<SymbolApiGenResult>> futures = new HashMap<>();
 
             final LongConsumer sharedProgressLogger = createAsyncProgressLogger(totalTransactionsNumber + targetOrderBookOrdersTotal);
 
-            for (int i = coreSymbolSpecifications.size() - 1; i >= 0; i--) {
+            for (int i = numSymbols - 1; i >= 0; i--) {
                 final CoreSymbolSpecification spec = coreSymbolSpecifications.get(i);
                 final int orderBookSizeTarget = (int) (targetOrderBookOrdersTotal * distribution[i] + 0.5);
-                final int commandsNum = (i != 0) ? (int) (totalTransactionsNumber * distribution[i] + 0.5) : Math.max(quotaLeft, 1);
+                final int commandsNum;
+                if (config.uniformSymbols) {
+                    commandsNum = totalTransactionsNumber / numSymbols + (i < totalTransactionsNumber % numSymbols ? 1 : 0);
+                } else {
+                    commandsNum = (i != 0) ? (int) (totalTransactionsNumber * distribution[i] + 0.5) : Math.max(quotaLeft, 1);
+                }
                 quotaLeft -= commandsNum;
 //                log.debug("{}. Generating symbol {} : commands={} orderBookSizeTarget={} (quotaLeft={})", i, spec.symbolId, commandsNum, orderBookSizeTarget, quotaLeft);
                 futures.put(spec.symbolId, CompletableFuture.supplyAsync(() -> {
