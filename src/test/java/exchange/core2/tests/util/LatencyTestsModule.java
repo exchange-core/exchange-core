@@ -325,16 +325,23 @@ public class LatencyTestsModule {
 
     private static void sendOneByOne(final ExchangeApi api, final List<ApiCommand> commands, final long[] plannedNs,
                                      final int tps) {
-        final int nanosPerCmd = 1_000_000_000 / tps;
-        long plannedTimestamp = System.nanoTime();
+        final long firstTimestamp = System.nanoTime();
         for (int i = 0; i < plannedNs.length; i++) {
+            final long plannedTimestamp = firstTimestamp + plannedOffsetNs(i, tps);
             while (System.nanoTime() < plannedTimestamp) {
                 // spin until its time to send next command
             }
             plannedNs[i] = plannedTimestamp;
             api.submitCommand(commands.get(i));
-            plannedTimestamp += nanosPerCmd;
         }
+    }
+
+    /**
+     * Planned time of a command after the first one, ns. Computed from the index, not by adding a rounded interval, so
+     * that both send loops offer the same rate: 3,000 commands at 30M/s take 100,000 ns.
+     */
+    static long plannedOffsetNs(final long index, final int tps) {
+        return index * 1_000_000_000L / tps;
     }
 
     private static void sendWhenDue(final ExchangeApi api, final long[] frames, final long[] plannedNs, final int tps,
@@ -342,7 +349,7 @@ public class LatencyTestsModule {
         final double nsPerCmd = 1e9 / tps;
         final long firstTimestamp = System.nanoTime();
         for (int i = 0; i < plannedNs.length; ) {
-            final long plannedTimestamp = firstTimestamp + (long) (i * nsPerCmd);
+            final long plannedTimestamp = firstTimestamp + plannedOffsetNs(i, tps);
             long now;
             while ((now = System.nanoTime()) < plannedTimestamp) {
                 // spin until the next order arrives
@@ -351,7 +358,7 @@ public class LatencyTestsModule {
             final long due = Math.min((long) ((now - firstTimestamp) / nsPerCmd) + 1, plannedNs.length);
             final int count = (int) Math.min(Math.max(due - i, 1), maxBatch);
             for (int k = i; k < i + count; k++) {
-                plannedNs[k] = firstTimestamp + (long) (k * nsPerCmd);
+                plannedNs[k] = firstTimestamp + plannedOffsetNs(k, tps);
             }
             api.submitEncodedOrders(frames, i * OrderCommandFrame.PAYLOAD_LONGS, count);
             i += count;
