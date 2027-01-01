@@ -41,6 +41,8 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
     private final CoreSymbolSpecification symbolSpec;
 
+    private long lastL2UpdateSeq = -1L;
+
     private final UuidObjectHashtable<Order> idMap = new UuidObjectHashtable<>();
 
     private final OrderBookEventsHelper eventsHelper;
@@ -180,9 +182,8 @@ public final class OrderBookNaiveImpl implements IOrderBook {
             return;
         }
 
-        getBucketsByAction(action)
-                .computeIfAbsent(price, OrdersBucketNaive::new)
-                .put(orderRecord);
+        final OrdersBucketNaive bucket = getBucketsByAction(action).computeIfAbsent(price, OrdersBucketNaive::new);
+        insertOrder(orderRecord, bucket, cmd.marketDataDelta);
     }
 
     private void newOrderMatchIoc(final OrderCommand cmd) {
@@ -271,6 +272,8 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
         List<Long> emptyBuckets = new ArrayList<>();
         boolean selfTradeDetected = false;
+        final L2MarketDataDelta delta = triggerCmd.marketDataDelta;
+        final OrderAction makerSide = activeOrder.getAction() == OrderAction.BID ? OrderAction.ASK : OrderAction.BID;
         for (final OrdersBucketNaive bucket : matchingBuckets.values()) {
 
 //            log.debug("Matching bucket: {} ...", bucket);
@@ -297,6 +300,10 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 //            log.debug("order.filled: {}", activeOrder.filled);
 
             long price = bucket.getPrice();
+            // no events: self-trade protection stopped before changing this level
+            if (delta != null && bucketMatchings.eventsChainHead != null) {
+                delta.append(makerSide, price, bucket.getTotalVolume(), bucket.getNumOrders());
+            }
 
             // remove empty buckets (by order count: the total volume is a sum of order sizes and can overflow a long)
             if (bucket.getNumOrders() == 0) {
@@ -356,7 +363,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
         }
 
         // remove order and whole bucket if its empty
-        ordersBucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
+        removeOrder(order, ordersBucket, cmd.marketDataDelta);
         if (ordersBucket.getNumOrders() == 0) {
             buckets.remove(price);
         }
@@ -404,7 +411,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
             idMap.remove(orderIdHi, orderIdLo);
 
             // canRemove order and whole bucket if it is empty
-            ordersBucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
+            removeOrder(order, ordersBucket, cmd.marketDataDelta);
             if (ordersBucket.getNumOrders() == 0) {
                 buckets.remove(order.price);
             }
@@ -413,6 +420,9 @@ public final class OrderBookNaiveImpl implements IOrderBook {
 
             order.size -= reduceBy;
             ordersBucket.reduceSize(reduceBy);
+            if (cmd.marketDataDelta != null) {
+                cmd.marketDataDelta.append(order.action, order.price, ordersBucket.getTotalVolume(), ordersBucket.getNumOrders());
+            }
         }
 
         // send reduce event
@@ -448,7 +458,7 @@ public final class OrderBookNaiveImpl implements IOrderBook {
         if (IOrder.isExpired(order.expireAt, cmd.timestamp)) {
             // an expired order can not trade again: cancel it
             idMap.remove(orderIdHi, orderIdLo);
-            bucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
+            removeOrder(order, bucket, cmd.marketDataDelta);
             if (bucket.getNumOrders() == 0) {
                 buckets.remove(price);
             }
@@ -461,8 +471,11 @@ public final class OrderBookNaiveImpl implements IOrderBook {
             return priceCheck;
         }
 
+        // A same-price move changes only queue priority. It can not match either, the book is never crossed.
+        final L2MarketDataDelta delta = newPrice == price ? null : cmd.marketDataDelta;
+
         // take order out of the original bucket and clean bucket if its empty
-        bucket.remove(orderIdHi, orderIdLo, cmd.uidHi, cmd.uidLo);
+        removeOrder(order, bucket, delta);
 
         if (bucket.getNumOrders() == 0) {
             buckets.remove(price);
@@ -488,13 +501,24 @@ public final class OrderBookNaiveImpl implements IOrderBook {
         order.filled = filled;
 
         // if not filled completely - put it into corresponding bucket
-        final OrdersBucketNaive anotherBucket = buckets.computeIfAbsent(newPrice, p -> {
-            OrdersBucketNaive b = new OrdersBucketNaive(p);
-            return b;
-        });
-        anotherBucket.put(order);
+        final OrdersBucketNaive anotherBucket = buckets.computeIfAbsent(newPrice, OrdersBucketNaive::new);
+        insertOrder(order, anotherBucket, delta);
 
         return CommandResultCode.SUCCESS;
+    }
+
+    private static void insertOrder(Order order, OrdersBucketNaive bucket, L2MarketDataDelta delta) {
+        bucket.put(order);
+        if (delta != null) {
+            delta.append(order.action, order.price, bucket.getTotalVolume(), bucket.getNumOrders());
+        }
+    }
+
+    private static void removeOrder(Order order, OrdersBucketNaive bucket, L2MarketDataDelta delta) {
+        bucket.remove(order.orderIdHi, order.orderIdLo, order.uidHi, order.uidLo);
+        if (delta != null) {
+            delta.append(order.action, order.price, bucket.getTotalVolume(), bucket.getNumOrders());
+        }
     }
 
     /**
@@ -598,6 +622,13 @@ public final class OrderBookNaiveImpl implements IOrderBook {
         // UUID order: signed most significant bits, then signed least significant bits
         list.sort(Comparator.comparingLong(Order::getOrderIdHi).thenComparingLong(Order::getOrderIdLo));
         return list;
+    }
+
+    @Override
+    public long advanceL2UpdateSeq(long seq) {
+        final long previous = lastL2UpdateSeq;
+        lastL2UpdateSeq = seq;
+        return previous;
     }
 
     @Override

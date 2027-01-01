@@ -17,6 +17,7 @@ package exchange.core2.core;
 
 import exchange.core2.core.common.BalanceAdjustmentType;
 import exchange.core2.core.common.L2MarketData;
+import exchange.core2.core.common.L2MarketDataDelta;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.api.*;
@@ -44,9 +45,17 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
         try {
             sendCommandResult(cmd, seq);
             sendTradeEvents(cmd);
-            sendMarketData(cmd);
         } catch (Exception ex) {
             log.error("Exception when handling command result data", ex);
+            sendMarketDataDelta(cmd, seq);
+            return;
+        }
+
+        sendMarketDataDelta(cmd, seq);
+        try {
+            sendMarketData(cmd);
+        } catch (Exception ex) {
+            log.error("Exception when handling order book snapshot", ex);
         }
     }
 
@@ -168,18 +177,35 @@ public class SimpleEventsProcessor implements ObjLongConsumer<OrderCommand> {
         }
     }
 
+    private void sendMarketDataDelta(OrderCommand cmd, long seq) {
+        final L2MarketDataDelta delta = cmd.marketDataDelta;
+        if (delta != null) {
+            try {
+                eventsHandler.orderBookDelta(new IEventsHandler.OrderBookDelta(
+                        cmd.symbol, seq, cmd.timestamp, delta.previousUpdateSeq,
+                        bookRows(delta.askSize, delta.askPrices, delta.askVolumes, delta.askOrders),
+                        bookRows(delta.bidSize, delta.bidPrices, delta.bidVolumes, delta.bidOrders)));
+            } catch (Exception ex) {
+                log.error("Exception when handling order book delta", ex);
+            }
+        }
+    }
+
+    private static List<IEventsHandler.OrderBookRecord> bookRows(int size, long[] prices, long[] volumes, long[] orders) {
+        final List<IEventsHandler.OrderBookRecord> rows = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            rows.add(new IEventsHandler.OrderBookRecord(prices[i], volumes[i], (int) orders[i]));
+        }
+        return rows;
+    }
+
     private void sendMarketData(OrderCommand cmd) {
         final L2MarketData marketData = cmd.marketData;
         if (marketData != null) {
-            final List<IEventsHandler.OrderBookRecord> asks = new ArrayList<>(marketData.askSize);
-            for (int i = 0; i < marketData.askSize; i++) {
-                asks.add(new IEventsHandler.OrderBookRecord(marketData.askPrices[i], marketData.askVolumes[i], (int) marketData.askOrders[i]));
-            }
-
-            final List<IEventsHandler.OrderBookRecord> bids = new ArrayList<>(marketData.bidSize);
-            for (int i = 0; i < marketData.bidSize; i++) {
-                bids.add(new IEventsHandler.OrderBookRecord(marketData.bidPrices[i], marketData.bidVolumes[i], (int) marketData.bidOrders[i]));
-            }
+            final List<IEventsHandler.OrderBookRecord> asks =
+                    bookRows(marketData.askSize, marketData.askPrices, marketData.askVolumes, marketData.askOrders);
+            final List<IEventsHandler.OrderBookRecord> bids =
+                    bookRows(marketData.bidSize, marketData.bidPrices, marketData.bidVolumes, marketData.bidOrders);
 
             eventsHandler.orderBook(new IEventsHandler.OrderBook(cmd.symbol, asks, bids, cmd.timestamp, marketData.referenceSeq));
         }

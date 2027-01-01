@@ -17,6 +17,7 @@ package exchange.core2.core;
 
 import exchange.core2.tests.util.TestConstants;
 import exchange.core2.core.common.L2MarketData;
+import exchange.core2.core.common.L2MarketDataDelta;
 import exchange.core2.core.common.MatcherEventType;
 import exchange.core2.core.common.MatcherTradeEvent;
 import exchange.core2.core.common.OrderAction;
@@ -175,6 +176,79 @@ public final class SimpleEventsProcessorTest {
                 List.of(new IEventsHandler.OrderBookRecord(20000L, 7L, 2)),
                 cmd.timestamp,
                 192837L)));
+    }
+
+    @Test
+    public void deliversImmutableDeltaAfterMatchingEventsAndBeforeSnapshot() {
+        final OrderCommand cmd = commandWithDelta();
+        final ArgumentCaptor<IEventsHandler.OrderBookDelta> captor =
+                ArgumentCaptor.forClass(IEventsHandler.OrderBookDelta.class);
+        processor.accept(cmd, 18L);
+        cmd.marketDataDelta.resetRows();
+
+        final var calls = inOrder(handler);
+        calls.verify(handler).commandResult(any());
+        calls.verify(handler).reduceEvent(any());
+        calls.verify(handler).orderBookDelta(captor.capture());
+        calls.verify(handler).orderBook(any());
+
+        final IEventsHandler.OrderBookDelta delta = captor.getValue();
+        assertEquals(new IEventsHandler.OrderBookDelta(cmd.symbol, 18L, cmd.timestamp, 15L,
+                List.of(new IEventsHandler.OrderBookRecord(20100, 0, 0)), List.of()), delta);
+        assertThrows(UnsupportedOperationException.class, () -> delta.asks.clear());
+    }
+
+    @Test
+    public void orderBookDeltaHasValueSemantics() {
+        final List<IEventsHandler.OrderBookRecord> asks = List.of(new IEventsHandler.OrderBookRecord(101, 5, 2));
+        final List<IEventsHandler.OrderBookRecord> bids = List.of(new IEventsHandler.OrderBookRecord(100, 0, 0));
+        final var delta = new IEventsHandler.OrderBookDelta(1, 2, 3, 4, asks, bids);
+        assertEquals(1, delta.getSymbol());
+        assertEquals(2, delta.getSeq());
+        assertEquals(3, delta.getTimestamp());
+        assertEquals(4, delta.getPreviousUpdateSeq());
+        assertEquals(asks, delta.getAsks());
+        assertEquals(bids, delta.getBids());
+
+        final var same = new IEventsHandler.OrderBookDelta(1, 2, 3, 4, asks, bids);
+        assertEquals(same, delta);
+        assertEquals(same.hashCode(), delta.hashCode());
+        assertEquals("IEventsHandler.OrderBookDelta(symbol=1, seq=2, timestamp=3, previousUpdateSeq=4, asks=" + asks
+                + ", bids=" + bids + ")", delta.toString());
+
+        // each field on its own makes a difference
+        for (var other : List.of(
+                new IEventsHandler.OrderBookDelta(9, 2, 3, 4, asks, bids),
+                new IEventsHandler.OrderBookDelta(1, 9, 3, 4, asks, bids),
+                new IEventsHandler.OrderBookDelta(1, 2, 9, 4, asks, bids),
+                new IEventsHandler.OrderBookDelta(1, 2, 3, 9, asks, bids),
+                new IEventsHandler.OrderBookDelta(1, 2, 3, 4, bids, bids),
+                new IEventsHandler.OrderBookDelta(1, 2, 3, 4, asks, asks))) {
+            assertNotEquals(delta, other);
+        }
+    }
+
+    @Test
+    public void stillDeliversDeltaWhenMatchingCallbackThrows() {
+        final OrderCommand cmd = commandWithDelta();
+        doThrow(new IllegalStateException("test failure")).when(handler).reduceEvent(any());
+        processor.accept(cmd, 18L);
+        verify(handler).orderBookDelta(any());
+    }
+
+    private OrderCommand commandWithDelta() {
+        final OrderCommand cmd = sampleReduceCommand();
+        cmd.matcherEvent = MatcherTradeEvent.builder()
+                .eventType(MatcherEventType.REDUCE)
+                .activeOrderCompleted(true)
+                .price(20100L)
+                .size(1L)
+                .build();
+        cmd.marketData = new L2MarketData(0, 0);
+        cmd.marketDataDelta = new L2MarketDataDelta(new L2MarketDataDelta.OverflowPool());
+        cmd.marketDataDelta.previousUpdateSeq = 15L;
+        cmd.marketDataDelta.append(OrderAction.ASK, 20100L, 0, 0);
+        return cmd;
     }
 
     @Test

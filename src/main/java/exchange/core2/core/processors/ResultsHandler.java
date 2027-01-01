@@ -38,6 +38,7 @@ public final class ResultsHandler implements EventHandler<OrderCommand> {
         response.resultCode = cmd.resultCode;
         response.matcherEvent = cmd.matcherEvent;
         response.marketData = cmd.marketData;
+        response.marketDataDelta = cmd.marketDataDelta;
         return response;
     }
 

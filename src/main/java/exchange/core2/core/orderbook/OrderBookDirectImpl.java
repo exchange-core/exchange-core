@@ -53,6 +53,8 @@ public final class OrderBookDirectImpl implements IOrderBook {
     // symbol specification
     private final CoreSymbolSpecification symbolSpec;
 
+    private long lastL2UpdateSeq = -1L;
+
     // index: order UUID -> order
     private final UuidObjectHashtable<DirectOrder> orderIdIndex;
 
@@ -129,7 +131,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
         this.orderIdIndex = new UuidObjectHashtable<>(size);
         for (int i = 0; i < size; i++) {
             DirectOrder order = new DirectOrder(bytes);
-            insertOrder(order, null);
+            insertOrder(order, null, null);
             orderIdIndex.put(order.orderIdHi, order.orderIdLo, order);
         }
     }
@@ -203,7 +205,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
             log.warn("duplicate order id: {}", cmd);
             return;
         }
-        insertOrder(orderRecord, null);
+        insertOrder(orderRecord, null, cmd.marketDataDelta);
     }
 
     private void newOrderMatchIoc(final OrderCommand cmd) {
@@ -402,9 +404,13 @@ public final class OrderBookDirectImpl implements IOrderBook {
         final long nowNs = triggerCmd.timestamp;
         boolean selfTradeDetected = false;
 
+        final L2MarketDataDelta delta = triggerCmd.marketDataDelta;
+        final OrderAction makerSide = isBidAction ? OrderAction.ASK : OrderAction.BID;
+        // makerOrder's level has changed and is still in the book
+        boolean levelChanged = false;
+
         // iterate through all orders
         do {
-
             final MatcherTradeEvent event;
             if (IOrder.isExpired(makerOrder.expireAt, nowNs)) {
                 // expired maker: cancel it and continue with the next one (before the self-trade check: it is not there)
@@ -442,6 +448,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
                 if (!makerCompleted) {
                     // maker not completed -> no unmatched volume left, can exit matching loop
                     appendEvent(triggerCmd, eventsTail, event);
+                    levelChanged = true;
                     break;
                 }
             }
@@ -457,6 +464,10 @@ public final class OrderBookDirectImpl implements IOrderBook {
                 // reached current price tail -> remove bucket reference
                 final LongAdaptiveRadixTreeMap<Bucket> buckets = isBidAction ? askPriceBuckets : bidPriceBuckets;
                 buckets.remove(makerOrder.price);
+                if (delta != null) {
+                    delta.append(makerSide, makerOrder.price, 0, 0);
+                }
+                levelChanged = false;
                 objectsPool.put(ObjectsPool.DIRECT_BUCKET, makerOrder.parent);
 //                log.debug("  removed price bucket for {}", makerOrder.price);
 
@@ -464,6 +475,8 @@ public final class OrderBookDirectImpl implements IOrderBook {
                 if (makerOrder.prev != null) {
                     priceBucketTail = makerOrder.prev.parent.tail;
                 }
+            } else {
+                levelChanged = true;
             }
 
             // switch to next order
@@ -472,6 +485,10 @@ public final class OrderBookDirectImpl implements IOrderBook {
         } while (makerOrder != null
                 && remainingSize > 0
                 && (isBidAction ? makerOrder.price <= limitPrice : makerOrder.price >= limitPrice));
+
+        if (levelChanged && delta != null) {
+            delta.append(makerSide, makerOrder.price, makerOrder.parent.volume, makerOrder.parent.numOrders);
+        }
 
         // break chain after last order
         if (makerOrder != null) {
@@ -518,7 +535,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
         orderIdIndex.remove(cmd.orderIdHi, cmd.orderIdLo);
         objectsPool.put(ObjectsPool.DIRECT_ORDER, order);
 
-        final Bucket freeBucket = removeOrder(order);
+        final Bucket freeBucket = removeOrder(order, cmd.marketDataDelta);
         if (freeBucket != null) {
             objectsPool.put(ObjectsPool.DIRECT_BUCKET, freeBucket);
         }
@@ -555,14 +572,18 @@ public final class OrderBookDirectImpl implements IOrderBook {
             orderIdIndex.remove(orderIdHi, orderIdLo);
             objectsPool.put(ObjectsPool.DIRECT_ORDER, order);
 
-            final Bucket freeBucket = removeOrder(order);
+            final Bucket freeBucket = removeOrder(order, cmd.marketDataDelta);
             if (freeBucket != null) {
                 objectsPool.put(ObjectsPool.DIRECT_BUCKET, freeBucket);
             }
 
         } else {
             order.size -= reduceBy;
-            order.parent.volume -= reduceBy;
+            final Bucket bucket = order.parent;
+            bucket.volume -= reduceBy;
+            if (cmd.marketDataDelta != null) {
+                cmd.marketDataDelta.append(order.action, order.price, bucket.volume, bucket.numOrders);
+            }
         }
 
         cmd.matcherEvent = eventsHelper.sendReduceEvent(order, reduceBy, canRemove);
@@ -589,7 +610,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
             // an expired order can not trade again: cancel it
             orderIdIndex.remove(cmd.orderIdHi, cmd.orderIdLo);
             objectsPool.put(ObjectsPool.DIRECT_ORDER, orderToMove);
-            final Bucket freeBucket = removeOrder(orderToMove);
+            final Bucket freeBucket = removeOrder(orderToMove, cmd.marketDataDelta);
             if (freeBucket != null) {
                 objectsPool.put(ObjectsPool.DIRECT_BUCKET, freeBucket);
             }
@@ -602,8 +623,11 @@ public final class OrderBookDirectImpl implements IOrderBook {
             return priceCheck;
         }
 
+        // A same-price move changes only queue priority. It can not match either, the book is never crossed.
+        final L2MarketDataDelta delta = cmd.price == orderToMove.price ? null : cmd.marketDataDelta;
+
         // remove order
-        final Bucket freeBucket = removeOrder(orderToMove);
+        final Bucket freeBucket = removeOrder(orderToMove, delta);
 
         // update price
         orderToMove.price = cmd.price;
@@ -629,17 +653,20 @@ public final class OrderBookDirectImpl implements IOrderBook {
         orderToMove.filled = filled;
 
         // insert into a new place
-        insertOrder(orderToMove, freeBucket);
+        insertOrder(orderToMove, freeBucket, delta);
 
         return CommandResultCode.SUCCESS;
     }
 
 
-    private Bucket removeOrder(final DirectOrder order) {
+    private Bucket removeOrder(final DirectOrder order, final L2MarketDataDelta delta) {
 
         final Bucket bucket = order.parent;
         bucket.volume -= order.size - order.filled;
         bucket.numOrders--;
+        if (delta != null) {
+            delta.append(order.action, order.price, bucket.volume, bucket.numOrders);
+        }
         Bucket bucketRemoved = null;
 
         if (bucket.tail == order) {
@@ -674,7 +701,7 @@ public final class OrderBookDirectImpl implements IOrderBook {
     }
 
 
-    private void insertOrder(final DirectOrder order, final Bucket freeBucket) {
+    private void insertOrder(final DirectOrder order, final Bucket freeBucket, final L2MarketDataDelta delta) {
 
 //        log.debug("   + insert order: {}", order);
 
@@ -750,6 +777,10 @@ public final class OrderBookDirectImpl implements IOrderBook {
                 order.next = null;
                 order.prev = oldBestOrder;
             }
+        }
+
+        if (delta != null) {
+            delta.append(order.action, order.price, order.parent.volume, order.parent.numOrders);
         }
     }
 
@@ -935,6 +966,13 @@ public final class OrderBookDirectImpl implements IOrderBook {
         list.sort(Comparator.comparingLong(Order::getOrderIdHi).thenComparingLong(Order::getOrderIdLo));
 
         return list;
+    }
+
+    @Override
+    public long advanceL2UpdateSeq(long seq) {
+        final long previous = lastL2UpdateSeq;
+        lastL2UpdateSeq = seq;
+        return previous;
     }
 
     @Override
