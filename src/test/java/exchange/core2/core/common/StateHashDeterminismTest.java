@@ -61,4 +61,22 @@ class StateHashDeterminismTest {
         hashes.put(createKey(2, RISK_USER_PROFILE_SERVICE), 17);
         assertEquals(3_601_735, new StateHashReportResult(hashes).getStateHash());
     }
+
+    @Test
+    void reportHashIgnoresInputMapOrder() {
+        final var hashes = new TreeMap<StateHashReportResult.SubmoduleKey, Integer>();
+        hashes.put(createKey(0, MATCHING_ORDER_BOOKS), -31);
+        hashes.put(createKey(2, RISK_USER_PROFILE_SERVICE), 17);
+
+        final var natural = new StateHashReportResult(hashes);
+        final var descendingMap = hashes.descendingMap();
+        final var descending = new StateHashReportResult(descendingMap);
+
+        assertEquals(natural, descending);
+        assertEquals(3_601_735, natural.getStateHash());
+        assertEquals(3_601_735, descending.getStateHash());
+        // Computing the hash must not reorder the caller's map.
+        assertEquals(createKey(0, MATCHING_ORDER_BOOKS), descendingMap.firstKey());
+        assertEquals(2, descendingMap.size());
+    }
 }
