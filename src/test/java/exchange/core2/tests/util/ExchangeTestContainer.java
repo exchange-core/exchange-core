@@ -512,11 +512,7 @@ public final class ExchangeTestContainer implements AutoCloseable {
 
     public TotalCurrencyBalanceReportResult totalBalanceReport() {
         final TotalCurrencyBalanceReportResult res = api.processReport(new TotalCurrencyBalanceReportQuery(), getRandomTransferId()).join();
-        final IntLongHashMap openInterestLong = res.getOpenInterestLong();
-        final IntLongHashMap openInterestShort = res.getOpenInterestShort();
-        final IntLongHashMap openInterestDiff = new IntLongHashMap(openInterestLong);
-        openInterestShort.forEachKeyValue((k, v) -> openInterestDiff.addToValue(k, -v));
-        if (openInterestDiff.anySatisfy(vol -> vol != 0)) {
+        if (!res.isOpenInterestBalanced()) {
             throw new IllegalStateException("Open Interest balance check failed");
         }
 
