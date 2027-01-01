@@ -29,9 +29,11 @@ import exchange.core2.core.common.api.ApiPlaceOrder;
 import exchange.core2.core.common.api.ApiReduceOrder;
 import exchange.core2.core.common.cmd.OrderCommand;
 import exchange.core2.core.common.config.InitialStateConfiguration;
+import exchange.core2.core.common.config.LoggingConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
 import exchange.core2.core.common.config.PipelineType;
 import exchange.core2.core.common.config.SerializationConfiguration;
+import exchange.core2.core.orderbook.OrderBookNaiveImpl;
 import org.junit.jupiter.api.Test;
 
 import java.lang.management.ManagementFactory;
@@ -94,6 +96,28 @@ class TestDataEfficiencyTest {
     }
 
     @Test
+    void uniformBenchmarksGenerateExactlyTheRequestedCommands() {
+        assertUniformBenchmarkCounts(10, 2, 2, 2, 2, 1, 1);
+        assertUniformBenchmarkCounts(15, 3, 3, 3, 2, 2, 2);
+        assertUniformBenchmarkCounts(18, 3, 3, 3, 3, 3, 3);
+        assertUniformBenchmarkCounts(2, 1, 1, 0, 0, 0, 0);
+        assertUniformBenchmarkCounts(0, 0, 0, 0, 0, 0, 0);
+    }
+
+    private static void assertUniformBenchmarkCounts(int requested, int... perSymbol) {
+        final var data = ExchangeTestContainer.prepareTestDataAsync(TestDataParameters.singlePairMarginBuilder()
+                .numSymbols(perSymbol.length).uniformSymbols(true)
+                .totalTransactionsNumber(requested).targetOrderBookOrdersTotal(0).build(), 1);
+        final var result = data.getGenResult().join();
+
+        assertEquals(requested, result.getApiCommandsBenchmark().join().size());
+        assertEquals(requested, result.getBenchmarkCommandsSize());
+        assertArrayEquals(perSymbol, data.getCoreSymbolSpecifications().join().stream()
+                .mapToInt(spec -> result.getGenResults().get(spec.symbolId).getCommandsBenchmark().size())
+                .toArray());
+    }
+
+    @Test
     void compactUserAccountsMatchesBitSetGenerationExactly() {
         final List<BitSet> legacy = UserCurrencyAccountsGenerator.generateUsers(20_000, TestConstants.ALL_CURRENCIES);
         final UserCurrencyAccountsGenerator.CompactUserAccounts compact =
@@ -110,6 +134,51 @@ class TestDataEfficiencyTest {
             final int[] compactUids = compact.createUserListForSymbol(spec, 5_000);
             assertArrayEquals(legacyUids, compactUids, "UID list mismatch for symbol " + spec.symbolId);
         }
+    }
+
+    @Test
+    void avalancheBidConsumesRestingAsks() {
+        final var session = avalancheSession(0, 100, 40);
+        final var order = TestOrdersGenerator.generateRandomInstantApiOrder(session, new OrderCommand());
+
+        assertEquals(OrderAction.BID, order.action);
+        assertEquals(OrderType.IOC, order.orderType);
+        assertEquals(67, order.size);
+        assertEquals(33, session.lastTotalVolumeAsk);
+        assertEquals(40, session.lastTotalVolumeBid);
+    }
+
+    @Test
+    void avalancheAskConsumesRestingBids() {
+        final var session = avalancheSession(4096, 100, 40);
+        final var order = TestOrdersGenerator.generateRandomInstantApiOrder(session, new OrderCommand());
+
+        assertEquals(OrderAction.ASK, order.action);
+        assertEquals(OrderType.IOC, order.orderType);
+        assertEquals(9, order.size);
+        assertEquals(100, session.lastTotalVolumeAsk);
+        assertEquals(31, session.lastTotalVolumeBid);
+    }
+
+    @Test
+    void avalancheBidCanOvershootAnEmptyAskSideByOneLot() {
+        final var session = avalancheSession(0, 0, 40);
+        final var order = TestOrdersGenerator.generateRandomInstantApiOrder(session, new OrderCommand());
+
+        assertEquals(OrderAction.BID, order.action);
+        assertEquals(1, order.size);
+        assertEquals(0, session.lastTotalVolumeAsk);
+        assertEquals(40, session.lastTotalVolumeBid);
+    }
+
+    private static TestOrdersGeneratorSession avalancheSession(final int seed, final long asks, final long bids) {
+        final var book = new OrderBookNaiveImpl(TestConstants.SYMBOLSPEC_EUR_USD, LoggingConfiguration.DEFAULT);
+        final var session = new TestOrdersGeneratorSession(book, 1, 0, true, 1, _ -> TestConstants.UID_1,
+                TestConstants.SYMBOL_MARGIN, false, 0);
+        session.lastTotalVolumeAsk = asks;
+        session.lastTotalVolumeBid = bids;
+        session.rand.setSeed(seed);
+        return session;
     }
 
     @Test
