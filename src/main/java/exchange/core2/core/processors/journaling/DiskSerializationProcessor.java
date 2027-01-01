@@ -149,6 +149,12 @@ public final class DiskSerializationProcessor implements ISerializationProcessor
             throw new IllegalStateException("Journaling cannot be enabled after a replay up to journalTimestampNs="
                     + timestampLimitNs + ". Disable journaling, or use 0 or Long.MAX_VALUE");
         }
+        if (initStateCfg.isDiscoverLatestSnapshot()
+                && timestampLimitNs != 0 && timestampLimitNs != Long.MAX_VALUE) {
+            // discovery ignores snapshot time, and the chosen snapshot may already contain later changes
+            throw new IllegalStateException("Automatic snapshot discovery does not support journalTimestampNs="
+                    + timestampLimitNs + ". Select a snapshot taken at or before that time, or replay from the beginning");
+        }
 
         this.exchangeId = initStateCfg.getExchangeId();
         this.folder = Paths.get(diskConfig.getStorageFolder());

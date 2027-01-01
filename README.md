@@ -387,6 +387,8 @@ To rebuild the state as of an earlier time, set `journalTimestampNs` on the conf
 use `SerializationConfiguration.DISK_SNAPSHOT_ONLY`. Commands up to and including that time are replayed. Building
 `ExchangeCore` fails if journaling is enabled with such a limit, because new commands would be journaled after records that were not
 replayed.
+Select the snapshot explicitly, and make sure it was taken at or before that time, or replay from the beginning.
+Automatic snapshot discovery does not look at snapshot time, so building `ExchangeCore` also fails if it is combined with such a limit.
 
 Keep a complete snapshot and its journal partitions together. Replay stops at a missing partition, and
 corrupted files can prevent startup. Verify balances and open orders before resuming trading, and test

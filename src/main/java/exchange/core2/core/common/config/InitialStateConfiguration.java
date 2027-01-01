@@ -42,6 +42,7 @@ public final class InitialStateConfiguration {
     /*
      * When true, discover the latest complete snapshot and its base sequence
      * from the storage folder. Intended for lastKnownStateFromJournal(exchangeId).
+     * Discovery does not look at snapshot time, so it requires journalTimestampNs to be 0 or Long.MAX_VALUE.
      */
     private final boolean discoverLatestSnapshot;
 
@@ -51,6 +52,8 @@ public final class InitialStateConfiguration {
      * only if its last command is within the limit.
      * Set to 0 to ignore the journal, or Long.MAX_VALUE to read full available journal (or until reading error).
      * Any other value requires journaling to be disabled in SerializationConfiguration, otherwise building ExchangeCore fails.
+     * Such historical replay also needs an explicitly selected snapshot taken at or before this time,
+     * or a replay from the beginning; it cannot be combined with discoverLatestSnapshot.
      */
     private final long journalTimestampNs;
 

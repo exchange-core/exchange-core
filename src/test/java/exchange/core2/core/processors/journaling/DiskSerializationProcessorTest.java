@@ -640,6 +640,29 @@ class DiskSerializationProcessorTest {
     }
 
     @Test
+    void autoDiscoveryRejectsFiniteCutoffBeforeSnapshot(@TempDir Path dir) throws IOException {
+        final var compressor = LZ4Factory.fastestJavaInstance().fastCompressor();
+        final var disk = SerializationConfiguration.DISK_SNAPSHOT_ONLY;
+        writeSnapshotFile(dir, "auto", 7, "ME", 0);
+        writeSnapshotFile(dir, "auto", 7, "RE", 0);
+        Files.writeString(dir.resolve("auto.eca"),
+                "0 seq=10 timestampNs=200 snapshotId=7 type=ME instance=0 journalSeq=10\n"
+              + "0 seq=10 timestampNs=200 snapshotId=7 type=RE instance=0 journalSeq=10\n");
+        // Control: the snapshot is complete and eligible for unrestricted recovery.
+        final var full = InitialStateConfiguration.lastKnownStateFromJournal("auto");
+        assertEquals(7L, createProcessor(dir, full, compressor, disk).resolveSnapshotId(full));
+        final var limited = InitialStateConfiguration.builder()
+                .exchangeId("auto")
+                .discoverLatestSnapshot(true)
+                .throwIfSnapshotNotFound(true)
+                .journalTimestampNs(150L)
+                .build();
+        final var ex = assertThrows(IllegalStateException.class,
+                () -> createProcessor(dir, limited, compressor, disk));
+        assertTrue(ex.getMessage().contains("journalTimestampNs"), ex.getMessage());
+    }
+
+    @Test
     void invalidCutoffLeavesNoWorkers(@TempDir Path journalDirectory) {
         final var threads = new CopyOnWriteArrayList<Thread>();
         final var perf = PerformanceConfiguration.baseBuilder()
