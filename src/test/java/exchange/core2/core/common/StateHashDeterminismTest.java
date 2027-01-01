@@ -61,4 +61,24 @@ class StateHashDeterminismTest {
         hashes.put(createKey(2, RISK_USER_PROFILE_SERVICE), 17);
         assertEquals(3_601_735, new StateHashReportResult(hashes).getStateHash());
     }
+
+    @Test
+    void reportHashIsIndependentOfInputMapOrder() {
+        final var entries = new TreeMap<StateHashReportResult.SubmoduleKey, Integer>();
+        final var orderBooksKey = createKey(0, MATCHING_ORDER_BOOKS);
+        final var userProfileKey = createKey(2, RISK_USER_PROFILE_SERVICE);
+        entries.put(orderBooksKey, -31);
+        entries.put(userProfileKey, 17);
+
+        final var reversed = entries.descendingMap();
+        final var naturalReport = new StateHashReportResult(entries);
+        final var reversedReport = new StateHashReportResult(reversed);
+
+        assertEquals(naturalReport, reversedReport);
+        assertEquals(3_601_735, naturalReport.getStateHash());
+        assertEquals(naturalReport.getStateHash(), reversedReport.getStateHash());
+        // Verify computing the hash leaves the caller's map order and contents intact
+        assertEquals(java.util.List.of(orderBooksKey, userProfileKey), new java.util.ArrayList<>(reversed.keySet()));
+        assertEquals(2, reversed.size());
+    }
 }

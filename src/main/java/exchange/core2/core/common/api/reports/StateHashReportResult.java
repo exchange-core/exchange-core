@@ -52,6 +52,7 @@ public final class StateHashReportResult implements ReportResult {
     public int getStateHash() {
 
         final int[] hashes = hashCodes.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(SUBMODULE_KEY_COMPARATOR))
                 .mapToInt(e -> Objects.hash(e.getKey(), e.getValue())).toArray();
 
         return Arrays.hashCode(hashes);
