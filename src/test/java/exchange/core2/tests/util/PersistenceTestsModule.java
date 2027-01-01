@@ -17,6 +17,7 @@ package exchange.core2.tests.util;
 
 import exchange.core2.core.common.api.ApiCommand;
 import exchange.core2.core.common.api.ApiPersistState;
+import exchange.core2.core.common.api.reports.TotalCurrencyBalanceReportResult;
 import exchange.core2.core.common.cmd.CommandResultCode;
 import exchange.core2.core.common.config.InitialStateConfiguration;
 import exchange.core2.core.common.config.PerformanceConfiguration;
@@ -31,6 +32,7 @@ import java.util.function.Consumer;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class PersistenceTestsModule {
@@ -40,12 +42,21 @@ public class PersistenceTestsModule {
     public static void persistenceTestImpl(final PerformanceConfiguration performanceConfiguration,
                                            final TestDataParameters testDataParameters,
                                            final int iterations) throws InterruptedException, ExecutionException {
+        persistenceTestImpl(performanceConfiguration, testDataParameters, iterations, SerializationConfiguration.DISK_SNAPSHOT_ONLY);
+    }
+
+    /** @param serializationConfiguration snapshot-only storage, for example in an isolated directory */
+    public static void persistenceTestImpl(final PerformanceConfiguration performanceConfiguration,
+                                           final TestDataParameters testDataParameters,
+                                           final int iterations,
+                                           final SerializationConfiguration serializationConfiguration) throws InterruptedException, ExecutionException {
 
         for (int iteration = 0; iteration < iterations; iteration++) {
 
             log.debug(" ----------- persistence test --- iteration {} of {} ----", iteration, iterations);
 
             final long stateId;
+            final int iterationNumber = iteration;
 
 //            long t = System.currentTimeMillis();
 
@@ -56,8 +67,9 @@ public class PersistenceTestsModule {
 
             final long originalPrefillStateHash;
             final float originalPerfMt;
+            final TotalCurrencyBalanceReportResult originalFinalBalances;
 
-            try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceConfiguration, firstStartConfig, SerializationConfiguration.DISK_SNAPSHOT_ONLY)) {
+            try (final ExchangeTestContainer container = ExchangeTestContainer.create(performanceConfiguration, firstStartConfig, serializationConfiguration)) {
 
                 container.loadSymbolsUsersAndPrefillOrders(testDataFutures);
 
@@ -80,7 +92,9 @@ public class PersistenceTestsModule {
                     return apiCommandsBenchmark.size();
                 });
 
-                assertTrue(container.totalBalanceReport().isGlobalBalancesAllZero());
+                // both reports are requested outside the timed sections
+                originalFinalBalances = container.totalBalanceReport();
+                assertTrue(originalFinalBalances.isGlobalBalancesAllZero(), () -> "original run, iteration " + iterationNumber);
 
                 log.info("{}. original throughput: {} MT/s", iteration, String.format("%.3f", originalPerfMt));
             }
@@ -93,7 +107,7 @@ public class PersistenceTestsModule {
 
             log.debug("Creating new exchange from persisted state...");
             final long tLoad = System.currentTimeMillis();
-            try (final ExchangeTestContainer recreatedContainer = ExchangeTestContainer.create(performanceConfiguration, fromSnapshotConfig, SerializationConfiguration.DISK_SNAPSHOT_ONLY)) {
+            try (final ExchangeTestContainer recreatedContainer = ExchangeTestContainer.create(performanceConfiguration, fromSnapshotConfig, serializationConfiguration)) {
 
                 // simple sync query in order to wait until core is started to respond
                 recreatedContainer.totalBalanceReport();
@@ -113,6 +127,10 @@ public class PersistenceTestsModule {
                     recreatedContainer.getApi().submitCommandsSync(apiCommandsBenchmark);
                     return apiCommandsBenchmark.size();
                 });
+
+                final TotalCurrencyBalanceReportResult restoredFinalBalances = recreatedContainer.totalBalanceReport();
+                assertTrue(restoredFinalBalances.isGlobalBalancesAllZero(), () -> "restored run, iteration " + iterationNumber);
+                assertEquals(originalFinalBalances, restoredFinalBalances, () -> "final balances differ, iteration " + iterationNumber);
 
                 final float perfRatioPerc = perfMt / originalPerfMt * 100f;
                 log.info("{}. restored throughput: {} MT/s ({}%)", iteration, String.format("%.3f", perfMt), String.format("%.1f", perfRatioPerc));
