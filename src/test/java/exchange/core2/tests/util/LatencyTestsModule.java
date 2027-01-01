@@ -19,7 +19,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import exchange.core2.core.ExchangeApi;
 import exchange.core2.core.common.MatcherTradeEvent;
-import exchange.core2.core.common.OrderType;
 import exchange.core2.core.common.api.ApiCommand;
 import exchange.core2.core.common.api.ApiMoveOrder;
 import exchange.core2.core.common.api.ApiPlaceOrder;
@@ -57,7 +56,7 @@ import java.util.stream.IntStream;
 
 public class LatencyTestsModule {
 
-    private static final Logger log = LoggerFactory.getLogger(LatencyTestsModule.class);
+    static final Logger log = LoggerFactory.getLogger(LatencyTestsModule.class);
 
     private static final boolean WRITE_HDR_HISTOGRAMS = false;
 
@@ -76,7 +75,7 @@ public class LatencyTestsModule {
     }
 
     /** Offered rates of the measured sweep, commands/s, comma separated; overrides the rates of the test. */
-    private static final int[] SWEEP_RATES = parseRates(System.getProperty("perf.latency.rates"));
+    private static final String SWEEP_RATES_PROPERTY = "perf.latency.rates";
 
     /** Largest batch, overrides the batch of the test: 0 submits command objects one by one. */
     private static final int BATCH = Integer.getInteger("perf.latency.batch", -1);
@@ -85,7 +84,9 @@ public class LatencyTestsModule {
      * Offered rates of the warmup cycles, commands/s, comma separated and used in turn. A low and a high rate together
      * warm up both ways the code runs: single orders and full batches.
      */
-    private static final int[] WARMUP_RATES = parseRates(System.getProperty("perf.latency.warmupRate", "1000000"));
+    private static final String WARMUP_RATE_PROPERTY = "perf.latency.warmupRate";
+
+    private static final String DEFAULT_WARMUP_RATE = "1000000";
 
     /** Pause after the System.gc() between two rates, ms. */
     private static final int GC_PAUSE_MS = Integer.getInteger("perf.latency.gcPauseMs", 500);
@@ -102,11 +103,52 @@ public class LatencyTestsModule {
     /** If set, every measured rate writes its histogram to {@code <dir>/<rate>.csv} as {@code latency_ns,count}. */
     private static final String HISTOGRAM_DIR = System.getProperty("perf.latency.histogramDir");
 
-    private static int[] parseRates(final String rates) {
+    /**
+     * Parses a comma separated list of offered rates, commands/s. Keeps the order, repeated rates and whitespace around
+     * the numbers.
+     *
+     * @param setting name of the setting, for the error message
+     * @param rates   the value; null or blank means no override
+     * @return the rates, or null if there is no override
+     * @throws IllegalArgumentException for an empty entry, a malformed or too large number or a rate that is not positive
+     */
+    static int[] parseRates(final String setting, final String rates) {
         if (rates == null || rates.isBlank()) {
             return null;
         }
-        return Arrays.stream(rates.split(",")).map(String::trim).mapToInt(Integer::parseInt).toArray();
+        final String[] entries = rates.split(",", -1);
+        final int[] parsed = new int[entries.length];
+        for (int i = 0; i < entries.length; i++) {
+            final String entry = entries[i].trim();
+            try {
+                parsed[i] = Integer.parseInt(entry);
+            } catch (final NumberFormatException ex) {
+                throw new IllegalArgumentException(setting + " must be a comma separated list of positive integers, "
+                        + "but has '" + entry + "' in '" + rates + "'", ex);
+            }
+        }
+        return requireValidRates(setting, parsed);
+    }
+
+    /** Checks that the rates are not empty and all positive. */
+    static int[] requireValidRates(final String setting, final int[] rates) {
+        if (rates != null) {
+            if (rates.length == 0) {
+                throw new IllegalArgumentException(setting + " must have at least one rate");
+            }
+            for (final int rate : rates) {
+                if (rate <= 0) {
+                    throw new IllegalArgumentException(setting + " must have positive rates, but has " + rate
+                            + " in " + Arrays.toString(rates));
+                }
+            }
+        }
+        return rates;
+    }
+
+    /** Warmup rates: the setting, or 1,000,000 commands/s if it is absent or blank. */
+    static int[] parseWarmupRates(final String value) {
+        return parseRates(WARMUP_RATE_PROPERTY, value != null && !value.isBlank() ? value : DEFAULT_WARMUP_RATE);
     }
 
     private static void writeHistogramCsv(final Path file, final Histogram histogram) {
@@ -151,7 +193,10 @@ public class LatencyTestsModule {
                                        final int[] rates,
                                        final int batch) {
 
-        final int[] sweepRates = SWEEP_RATES != null ? SWEEP_RATES : rates;
+        // Validate before any test data is prepared
+        final int[] sweepOverride = parseRates(SWEEP_RATES_PROPERTY, System.getProperty(SWEEP_RATES_PROPERTY));
+        final int[] sweepRates = sweepOverride != null ? sweepOverride : requireValidRates("rates", rates);
+        final int[] warmupRates = parseWarmupRates(System.getProperty(WARMUP_RATE_PROPERTY));
         final int maxBatch = BATCH >= 0 ? BATCH : batch;
         final int firstTps = sweepRates != null ? sweepRates[0] : 200_000;
         final int targetTpsStep = 100_000;
@@ -253,7 +298,7 @@ public class LatencyTestsModule {
             container.executeTestingThread(() -> {
                 log.debug("Warming up {} cycles...", warmupCycles);
                 IntStream.range(0, warmupCycles)
-                        .forEach(i -> testIteration.apply(WARMUP_RATES[i % WARMUP_RATES.length]));
+                        .forEach(i -> testIteration.apply(warmupRates[i % warmupRates.length]));
                 log.debug("Warmup done, starting tests");
                 measuring[0] = true;
 
@@ -279,16 +324,23 @@ public class LatencyTestsModule {
 
     private static void sendOneByOne(final ExchangeApi api, final List<ApiCommand> commands, final long[] plannedNs,
                                      final int tps) {
-        final int nanosPerCmd = 1_000_000_000 / tps;
-        long plannedTimestamp = System.nanoTime();
+        final long firstTimestamp = System.nanoTime();
         for (int i = 0; i < plannedNs.length; i++) {
+            final long plannedTimestamp = firstTimestamp + plannedOffsetNs(i, tps);
             while (System.nanoTime() < plannedTimestamp) {
                 // spin until its time to send next command
             }
             plannedNs[i] = plannedTimestamp;
             api.submitCommand(commands.get(i));
-            plannedTimestamp += nanosPerCmd;
         }
+    }
+
+    /**
+     * Planned time of a command after the first one, ns. Computed from the index, not by adding a rounded interval, so
+     * that both send loops offer the same rate: 3,000 commands at 30M/s take 100,000 ns.
+     */
+    static long plannedOffsetNs(final long index, final int tps) {
+        return index * 1_000_000_000L / tps;
     }
 
     private static void sendWhenDue(final ExchangeApi api, final long[] frames, final long[] plannedNs, final int tps,
@@ -296,7 +348,7 @@ public class LatencyTestsModule {
         final double nsPerCmd = 1e9 / tps;
         final long firstTimestamp = System.nanoTime();
         for (int i = 0; i < plannedNs.length; ) {
-            final long plannedTimestamp = firstTimestamp + (long) (i * nsPerCmd);
+            final long plannedTimestamp = firstTimestamp + plannedOffsetNs(i, tps);
             long now;
             while ((now = System.nanoTime()) < plannedTimestamp) {
                 // spin until the next order arrives
@@ -305,7 +357,7 @@ public class LatencyTestsModule {
             final long due = Math.min((long) ((now - firstTimestamp) / nsPerCmd) + 1, plannedNs.length);
             final int count = (int) Math.min(Math.max(due - i, 1), maxBatch);
             for (int k = i; k < i + count; k++) {
-                plannedNs[k] = firstTimestamp + (long) (k * nsPerCmd);
+                plannedNs[k] = firstTimestamp + plannedOffsetNs(k, tps);
             }
             api.submitEncodedOrders(frames, i * OrderCommandFrame.PAYLOAD_LONGS, count);
             i += count;
@@ -344,8 +396,7 @@ public class LatencyTestsModule {
         final ExchangeTestContainer.TestDataFutures testDataFutures = ExchangeTestContainer.prepareTestDataAsync(testDataParameters, 1);
 
         final Map<Class<? extends ApiCommand>, Histogram> commandsClassLatencies = new HashMap<>();
-        final Histogram placeIocLatencies = new Histogram(Integer.MAX_VALUE, 2);
-        final Histogram placeGtcLatencies = new Histogram(Integer.MAX_VALUE, 2);
+        final PlaceOrderLatencies placeLatencies = new PlaceOrderLatencies();
         final Histogram moveOrderEvts0 = new Histogram(Integer.MAX_VALUE, 2);
         final Histogram moveOrderEvts1 = new Histogram(Integer.MAX_VALUE, 2);
         final Histogram moveOrderEvts2 = new Histogram(Integer.MAX_VALUE, 2);
@@ -428,11 +479,7 @@ public class LatencyTestsModule {
                         }
 
                         if (apiCommand instanceof ApiPlaceOrder) {
-                            if (((ApiPlaceOrder) apiCommand).orderType == OrderType.GTC) {
-                                placeGtcLatencies.recordValue(minLatency);
-                            } else {
-                                placeIocLatencies.recordValue(minLatency);
-                            }
+                            placeLatencies.record(((ApiPlaceOrder) apiCommand).orderType, minLatency);
                         } else if (apiCommand instanceof ApiMoveOrder) {
                             if (matcherEventsNum == 0) {
                                 moveOrderEvts0.recordValue(minLatency);
@@ -447,8 +494,7 @@ public class LatencyTestsModule {
                     log.info("command independent latencies:");
                     reportAndReset("Theoretical", minLatenciesHdr);
                     commandsClassLatencies.forEach((cls, hdr) -> reportAndReset(cls.getSimpleName(), hdr));
-                    reportAndReset("Place GTC", placeGtcLatencies);
-                    reportAndReset("Place IOC", placeIocLatencies);
+                    placeLatencies.reportAndReset();
                     reportAndReset("Move 0  evt", moveOrderEvts0);
                     reportAndReset("Move 1  evt", moveOrderEvts1);
                     reportAndReset("Move 2+ evt", moveOrderEvts2);
@@ -481,7 +527,7 @@ public class LatencyTestsModule {
         }
     }
 
-    private static void reportAndReset(String label, Histogram histogram) {
+    static void reportAndReset(String label, Histogram histogram) {
         log.info("  {} {}", label, LatencyTools.createLatencyReportFast(histogram));
         histogram.reset();
     }
